@@ -8,6 +8,7 @@
  * @updated 2026-12-29
  */
 
+import fs from 'fs';
 import path from 'path';
 import { describe, it, expect, afterEach } from 'vitest';
 import { safeNextPath } from '@/lib/auth-redirect';
@@ -174,5 +175,45 @@ describe('removeVietnameseDiacritics', () => {
     expect(removeVietnameseDiacritics('Nguyễn Văn Đạt')).toBe('nguyen van dat');
     expect(removeVietnameseDiacritics('ĐẶNG THỊ HỒNG')).toBe('dang thi hong');
     expect(removeVietnameseDiacritics('Trần Quốc Toản')).toBe('tran quoc toan');
+  });
+});
+
+describe('migration 21 live-DB RLS hardening', () => {
+  const migrationPath = path.resolve(
+    __dirname,
+    '../../../supabase/migrations/20261229000021_security_enforcement.sql'
+  );
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+
+  it('drops critical unsafe/duplicate live-DB policies', () => {
+    const requiredDrops = [
+      'Service role can insert profiles',
+      'Users can update own profile',
+      'Sub-admins verify members',
+      'people_editor_write',
+      'people_viewer_select',
+      'families_editor_write',
+      'children_editor_write',
+      'Authenticated users can view documents',
+      'contributions_viewer_select',
+      'Allow public inserts',
+    ];
+    for (const policy of requiredDrops) {
+      expect(sql).toContain(`DROP POLICY IF EXISTS "${policy}"`);
+    }
+  });
+
+  it('adds privileged column protection trigger on public.profiles', () => {
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.guard_profile_privileged_columns()');
+    expect(sql).toContain('BEFORE UPDATE ON public.profiles');
+    expect(sql).toContain('EXECUTE FUNCTION public.guard_profile_privileged_columns();');
+    expect(sql).toContain('REVOKE INSERT ON public.profiles FROM anon, authenticated;');
+  });
+
+  it('conditionally locks down extra live-DB tables and excludes game tables', () => {
+    expect(sql).toContain("to_regclass('public.user_deletion_queue') IS NOT NULL");
+    expect(sql).toContain("to_regclass('public.user_deletion_audit') IS NOT NULL");
+    expect(sql).toContain("to_regclass('public.keep_alive_logs') IS NOT NULL");
+    expect(sql).not.toContain('game_');
   });
 });

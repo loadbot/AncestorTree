@@ -1,5 +1,6 @@
 -- ============================================================
--- Migration: Security Enforcement (MFA AAL2, Suspension, Scoped Editors,
+-- Migration: Security Enforcement (MFA AAL2, Suspension, Verified Member Gate,
+--            Privilege-Escalation Guard, Scoped Editors, Live-DB RLS Cleanup,
 --            Private Documents Bucket, Server-Side Registration, Rate Limit)
 -- Project: AncestorTree
 -- Date: 2026-12-29
@@ -130,7 +131,10 @@ AS $$
       AND p.can_verify_members
       AND (
         p.edit_root_person_id IS NULL
-        OR public.is_person_in_subtree(p.edit_root_person_id, target_person)
+        OR (
+          target_person IS NOT NULL
+          AND public.is_person_in_subtree(p.edit_root_person_id, target_person)
+        )
       )
   );
 $$;
@@ -160,7 +164,7 @@ TO anon, authenticated, service_role;
 REVOKE EXECUTE ON FUNCTION public.is_person_in_subtree(uuid, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_person_in_subtree(uuid, uuid) TO authenticated, service_role;
 
--- ─── 2. Restrictive Session Policies (ANDed with all legacy permissive policies) ─
+-- ─── 2. Restrictive Session & Verified-Member Policies ────────────────────────
 
 DO $secure_policies$
 DECLARE
@@ -191,16 +195,22 @@ BEGIN
       'CREATE POLICY secure_session_required ON public.%I AS RESTRICTIVE FOR ALL TO authenticated USING ((SELECT public.has_secure_session())) WITH CHECK ((SELECT public.has_secure_session()))',
       tab
     );
+
+    EXECUTE format('DROP POLICY IF EXISTS verified_member_required ON public.%I', tab);
+    EXECUTE format(
+      'CREATE POLICY verified_member_required ON public.%I AS RESTRICTIVE FOR ALL TO authenticated USING ((SELECT public.is_verified_member())) WITH CHECK ((SELECT public.is_verified_member()))',
+      tab
+    );
   END LOOP;
 END;
 $secure_policies$;
 
--- Public clan identity and the caller's own profile remain readable during MFA
--- and suspension screens. All profile/settings writes require a secure session.
+-- Own profile remains readable during MFA/pending/suspension screens; directory
+-- reads require a verified, non-suspended, MFA-verified session.
 DROP POLICY IF EXISTS secure_profile_read ON public.profiles;
 CREATE POLICY secure_profile_read ON public.profiles
   AS RESTRICTIVE FOR SELECT TO authenticated
-  USING (user_id = auth.uid() OR (SELECT public.has_secure_session()));
+  USING (user_id = auth.uid() OR (SELECT public.is_verified_member()));
 
 DROP POLICY IF EXISTS secure_profile_insert ON public.profiles;
 CREATE POLICY secure_profile_insert ON public.profiles
@@ -219,47 +229,386 @@ CREATE POLICY secure_settings_update ON public.clan_settings
   USING ((SELECT public.has_secure_session()))
   WITH CHECK ((SELECT public.has_secure_session()));
 
--- ─── 3. Replace Recursive / Overly Broad Policies ─────────────────────────────
+-- ─── 3. Profiles: Eliminate P0 Self-Escalation & Duplicate Live Policies ──────
 
+DROP POLICY IF EXISTS "Service role can insert profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Insert own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Users update own profile" ON public.profiles;
 DROP POLICY IF EXISTS "Admins can update any profile" ON public.profiles;
 DROP POLICY IF EXISTS "Admin can suspend or unsuspend accounts" ON public.profiles;
+DROP POLICY IF EXISTS "Admins full access" ON public.profiles;
+DROP POLICY IF EXISTS "Sub-admins verify members" ON public.profiles;
 DROP POLICY IF EXISTS "Sub-admins verify members in subtree" ON public.profiles;
+DROP POLICY IF EXISTS "Authenticated users can read profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Editors read all" ON public.profiles;
+DROP POLICY IF EXISTS "Users read own profile" ON public.profiles;
+DROP POLICY IF EXISTS "Viewers read own" ON public.profiles;
+DROP POLICY IF EXISTS "Profiles: read own or verified directory" ON public.profiles;
+DROP POLICY IF EXISTS "Profiles: users update own safe fields" ON public.profiles;
 DROP POLICY IF EXISTS "Secure administrators update profiles" ON public.profiles;
+
+REVOKE INSERT ON public.profiles FROM anon, authenticated;
+
+CREATE POLICY "Profiles: read own or verified directory" ON public.profiles
+  FOR SELECT TO authenticated
+  USING (user_id = auth.uid() OR (SELECT public.is_verified_member()));
+
+CREATE POLICY "Profiles: users update own safe fields" ON public.profiles
+  FOR UPDATE TO authenticated
+  USING (user_id = auth.uid())
+  WITH CHECK (user_id = auth.uid());
+
 CREATE POLICY "Secure administrators update profiles" ON public.profiles
   FOR UPDATE TO authenticated
   USING ((SELECT public.is_active_admin()) OR public.can_verify_profile(user_id, linked_person))
   WITH CHECK ((SELECT public.is_active_admin()) OR public.can_verify_profile(user_id, linked_person));
 
--- Narrow people UPDATE so branch-scoped editors cannot bypass subtree checks via OR
+-- Prevent non-admin users from altering privileged profile columns (role,
+-- verification flags, suspension, branch scope, linked person, user_id, email).
+CREATE OR REPLACE FUNCTION public.guard_profile_privileged_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  -- Allow migrations, SQL Editor (postgres), and service_role operations.
+  IF current_user NOT IN ('anon', 'authenticated')
+     AND COALESCE(auth.role(), '') NOT IN ('anon', 'authenticated') THEN
+    RETURN NEW;
+  END IF;
+
+  IF public.is_active_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.role IS DISTINCT FROM OLD.role
+     OR NEW.can_verify_members IS DISTINCT FROM OLD.can_verify_members
+     OR NEW.is_suspended IS DISTINCT FROM OLD.is_suspended
+     OR NEW.suspension_reason IS DISTINCT FROM OLD.suspension_reason
+     OR NEW.edit_root_person_id IS DISTINCT FROM OLD.edit_root_person_id
+     OR NEW.linked_person IS DISTINCT FROM OLD.linked_person
+     OR NEW.user_id IS DISTINCT FROM OLD.user_id
+     OR NEW.email IS DISTINCT FROM OLD.email THEN
+    RAISE EXCEPTION 'Only active admins can modify privileged profile fields'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.is_verified IS DISTINCT FROM OLD.is_verified THEN
+    IF NOT public.can_verify_profile(OLD.user_id, OLD.linked_person) THEN
+      RAISE EXCEPTION 'Not authorized to verify this member profile'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.guard_profile_privileged_columns() FROM PUBLIC;
+DROP TRIGGER IF EXISTS guard_profile_privileged_columns ON public.profiles;
+CREATE TRIGGER guard_profile_privileged_columns
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.guard_profile_privileged_columns();
+
+-- ─── 4. People, Families & Children: Remove Permissive Live-DB Bypasses ───────
+
+DROP POLICY IF EXISTS "people_admin_all" ON public.people;
+DROP POLICY IF EXISTS "people_editor_write" ON public.people;
+DROP POLICY IF EXISTS "people_viewer_select" ON public.people;
+DROP POLICY IF EXISTS "Admins and editors can insert people" ON public.people;
 DROP POLICY IF EXISTS "Admins and editors can update people" ON public.people;
 DROP POLICY IF EXISTS "Branch editors can update their subtree" ON public.people;
+DROP POLICY IF EXISTS "Admins can delete people" ON public.people;
+DROP POLICY IF EXISTS "Admins can read all people" ON public.people;
+DROP POLICY IF EXISTS "Authenticated users can read non-private people" ON public.people;
+DROP POLICY IF EXISTS "Public read for public non-contact people" ON public.people;
+DROP POLICY IF EXISTS "Linked person can update own info" ON public.people;
+DROP POLICY IF EXISTS "Verified members read non-private people" ON public.people;
+DROP POLICY IF EXISTS "Active admins and editors read all people" ON public.people;
 DROP POLICY IF EXISTS "Scoped editors update people" ON public.people;
+
+CREATE POLICY "Verified members read non-private people" ON public.people
+  FOR SELECT TO authenticated
+  USING (COALESCE(privacy_level, 0) < 2 AND (SELECT public.is_verified_member()));
+
+CREATE POLICY "Active admins and editors read all people" ON public.people
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()));
+
+CREATE POLICY "Admins and editors can insert people" ON public.people
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT public.is_global_editor()));
+
 CREATE POLICY "Scoped editors update people" ON public.people
   FOR UPDATE TO authenticated
   USING (public.can_edit_person(id))
   WITH CHECK (public.can_edit_person(id));
 
-DROP POLICY IF EXISTS "Admins and editors can insert people" ON public.people;
-CREATE POLICY "Admins and editors can insert people" ON public.people
-  FOR INSERT TO authenticated
-  WITH CHECK ((SELECT public.is_global_editor()));
+CREATE POLICY "Linked person can update own info" ON public.people
+  FOR UPDATE TO authenticated
+  USING (
+    (SELECT public.is_verified_member())
+    AND EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.user_id = auth.uid() AND p.linked_person = people.id
+    )
+  )
+  WITH CHECK (
+    (SELECT public.is_verified_member())
+    AND EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.user_id = auth.uid() AND p.linked_person = people.id
+    )
+  );
 
--- Relationship rewrites can move entire branches: only global editors/admins
--- may change existing relationships. Scoped editors add children via the atomic
--- create_person_in_family RPC below.
+CREATE POLICY "Admins can delete people" ON public.people
+  FOR DELETE TO authenticated
+  USING ((SELECT public.is_active_admin()));
+
+DROP POLICY IF EXISTS "families_admin_all" ON public.families;
+DROP POLICY IF EXISTS "families_editor_write" ON public.families;
+DROP POLICY IF EXISTS "families_viewer_select" ON public.families;
 DROP POLICY IF EXISTS "Admins and editors can manage families" ON public.families;
+DROP POLICY IF EXISTS "Authenticated can read families" ON public.families;
+DROP POLICY IF EXISTS "Verified members read families" ON public.families;
+
+CREATE POLICY "Verified members read families" ON public.families
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
 CREATE POLICY "Admins and editors can manage families" ON public.families
   FOR ALL TO authenticated
   USING ((SELECT public.is_global_editor()))
   WITH CHECK ((SELECT public.is_global_editor()));
 
+DROP POLICY IF EXISTS "children_admin_all" ON public.children;
+DROP POLICY IF EXISTS "children_editor_write" ON public.children;
+DROP POLICY IF EXISTS "children_viewer_select" ON public.children;
 DROP POLICY IF EXISTS "Admins and editors can manage children" ON public.children;
+DROP POLICY IF EXISTS "Authenticated can read children" ON public.children;
+DROP POLICY IF EXISTS "Verified members read children" ON public.children;
+
+CREATE POLICY "Verified members read children" ON public.children
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
 CREATE POLICY "Admins and editors can manage children" ON public.children
   FOR ALL TO authenticated
   USING ((SELECT public.is_global_editor()))
   WITH CHECK ((SELECT public.is_global_editor()));
 
--- ─── 4. Atomic Scoped Child Creation RPC ──────────────────────────────────────
+-- ─── 5. Clan Documents: Fix P0 Internal Document Leak ─────────────────────────
+
+DROP POLICY IF EXISTS "Authenticated users can view documents" ON public.clan_documents;
+DROP POLICY IF EXISTS "Auth view public documents" ON public.clan_documents;
+DROP POLICY IF EXISTS "Members can view members-only documents" ON public.clan_documents;
+DROP POLICY IF EXISTS "documents_viewer_select" ON public.clan_documents;
+DROP POLICY IF EXISTS "documents_admin_editor_write" ON public.clan_documents;
+DROP POLICY IF EXISTS "Editors and admins can create documents" ON public.clan_documents;
+DROP POLICY IF EXISTS "Editors and admins can update documents" ON public.clan_documents;
+DROP POLICY IF EXISTS "Editors and admins can delete documents" ON public.clan_documents;
+DROP POLICY IF EXISTS "Documents: privacy-enforced read" ON public.clan_documents;
+DROP POLICY IF EXISTS "Documents: active editors write" ON public.clan_documents;
+
+CREATE POLICY "Documents: privacy-enforced read" ON public.clan_documents
+  FOR SELECT TO authenticated
+  USING (
+    (privacy_level < 2 AND (SELECT public.is_verified_member()))
+    OR (SELECT public.is_active_admin_or_editor())
+  );
+
+CREATE POLICY "Documents: active editors write" ON public.clan_documents
+  FOR ALL TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+-- ─── 6. Remaining Domain Tables: Close Anon Leaks & Duplicate Policies ────────
+
+-- contributions
+DROP POLICY IF EXISTS "contributions_admin_all" ON public.contributions;
+DROP POLICY IF EXISTS "contributions_editor_write" ON public.contributions;
+DROP POLICY IF EXISTS "contributions_viewer_select" ON public.contributions;
+DROP POLICY IF EXISTS "Users can read own contributions" ON public.contributions;
+DROP POLICY IF EXISTS "Members can create contributions" ON public.contributions;
+DROP POLICY IF EXISTS "Admins can update contributions" ON public.contributions;
+DROP POLICY IF EXISTS "Contributions: read own or editor" ON public.contributions;
+DROP POLICY IF EXISTS "Contributions: verified create" ON public.contributions;
+DROP POLICY IF EXISTS "Contributions: active editors update" ON public.contributions;
+DROP POLICY IF EXISTS "Contributions: active admins delete" ON public.contributions;
+
+CREATE POLICY "Contributions: read own or editor" ON public.contributions
+  FOR SELECT TO authenticated
+  USING (
+    (SELECT public.is_active_admin_or_editor())
+    OR author_id = auth.uid()
+    OR author_id IN (SELECT id FROM public.profiles WHERE user_id = auth.uid())
+  );
+
+CREATE POLICY "Contributions: verified create" ON public.contributions
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT public.is_verified_member()));
+
+CREATE POLICY "Contributions: active editors update" ON public.contributions
+  FOR UPDATE TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+CREATE POLICY "Contributions: active admins delete" ON public.contributions
+  FOR DELETE TO authenticated
+  USING ((SELECT public.is_active_admin()));
+
+-- events
+DROP POLICY IF EXISTS "events_admin_all" ON public.events;
+DROP POLICY IF EXISTS "events_admin_all_strict" ON public.events;
+DROP POLICY IF EXISTS "events_editor_all" ON public.events;
+DROP POLICY IF EXISTS "events_editor_write" ON public.events;
+DROP POLICY IF EXISTS "events_viewer_select" ON public.events;
+DROP POLICY IF EXISTS "Admins and editors can manage events" ON public.events;
+DROP POLICY IF EXISTS "Authenticated can read events" ON public.events;
+DROP POLICY IF EXISTS "Verified members read events" ON public.events;
+
+CREATE POLICY "Verified members read events" ON public.events
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+CREATE POLICY "Admins and editors can manage events" ON public.events
+  FOR ALL TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+-- media
+DROP POLICY IF EXISTS "media_admin_all" ON public.media;
+DROP POLICY IF EXISTS "media_editor_write" ON public.media;
+DROP POLICY IF EXISTS "media_viewer_select" ON public.media;
+DROP POLICY IF EXISTS "Admins and editors can manage media" ON public.media;
+DROP POLICY IF EXISTS "Authenticated can read media" ON public.media;
+DROP POLICY IF EXISTS "Verified members read media" ON public.media;
+
+CREATE POLICY "Verified members read media" ON public.media
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+CREATE POLICY "Admins and editors can manage media" ON public.media
+  FOR ALL TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+-- cau_duong_pools
+DROP POLICY IF EXISTS "cau_duong_pools_admin_all" ON public.cau_duong_pools;
+DROP POLICY IF EXISTS "cau_duong_pools_editor_write" ON public.cau_duong_pools;
+DROP POLICY IF EXISTS "cau_duong_pools_viewer_select" ON public.cau_duong_pools;
+DROP POLICY IF EXISTS "Anyone can view cau duong pools" ON public.cau_duong_pools;
+DROP POLICY IF EXISTS "Admins and editors can manage cau duong pools" ON public.cau_duong_pools;
+DROP POLICY IF EXISTS "Verified members read cau duong pools" ON public.cau_duong_pools;
+
+CREATE POLICY "Verified members read cau duong pools" ON public.cau_duong_pools
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+CREATE POLICY "Admins and editors can manage cau duong pools" ON public.cau_duong_pools
+  FOR ALL TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+-- cau_duong_assignments
+DROP POLICY IF EXISTS "cau_duong_assignments_admin_all" ON public.cau_duong_assignments;
+DROP POLICY IF EXISTS "cau_duong_assignments_editor_write" ON public.cau_duong_assignments;
+DROP POLICY IF EXISTS "cau_duong_assignments_viewer_select" ON public.cau_duong_assignments;
+DROP POLICY IF EXISTS "Anyone can view cau duong assignments" ON public.cau_duong_assignments;
+DROP POLICY IF EXISTS "Admins and editors can manage cau duong assignments" ON public.cau_duong_assignments;
+DROP POLICY IF EXISTS "Verified members read cau duong assignments" ON public.cau_duong_assignments;
+
+CREATE POLICY "Verified members read cau duong assignments" ON public.cau_duong_assignments
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+CREATE POLICY "Admins and editors can manage cau duong assignments" ON public.cau_duong_assignments
+  FOR ALL TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+-- achievements, fund_transactions, scholarships, clan_articles (close anon reads)
+DROP POLICY IF EXISTS "Anyone can view achievements" ON public.achievements;
+DROP POLICY IF EXISTS "Verified members read achievements" ON public.achievements;
+CREATE POLICY "Verified members read achievements" ON public.achievements
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+DROP POLICY IF EXISTS "Anyone can view fund transactions" ON public.fund_transactions;
+DROP POLICY IF EXISTS "Verified members read fund transactions" ON public.fund_transactions;
+CREATE POLICY "Verified members read fund transactions" ON public.fund_transactions
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+DROP POLICY IF EXISTS "Anyone can view scholarships" ON public.scholarships;
+DROP POLICY IF EXISTS "Verified members read scholarships" ON public.scholarships;
+CREATE POLICY "Verified members read scholarships" ON public.scholarships
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+DROP POLICY IF EXISTS "Anyone can view clan articles" ON public.clan_articles;
+DROP POLICY IF EXISTS "Verified members read clan articles" ON public.clan_articles;
+CREATE POLICY "Verified members read clan articles" ON public.clan_articles
+  FOR SELECT TO authenticated
+  USING ((SELECT public.is_verified_member()));
+
+-- clan_settings (keep anon/authenticated SELECT for login & landing pages, dedupe writes)
+DROP POLICY IF EXISTS "clan_settings_admin_editor_update" ON public.clan_settings;
+DROP POLICY IF EXISTS "clan_settings_select_auth" ON public.clan_settings;
+DROP POLICY IF EXISTS "Anonymous users can view clan settings" ON public.clan_settings;
+DROP POLICY IF EXISTS "Authenticated users can view clan settings" ON public.clan_settings;
+DROP POLICY IF EXISTS "Admins and editors can update clan settings" ON public.clan_settings;
+
+CREATE POLICY "Anonymous users can view clan settings" ON public.clan_settings
+  FOR SELECT TO anon
+  USING (true);
+
+CREATE POLICY "Authenticated users can view clan settings" ON public.clan_settings
+  FOR SELECT TO authenticated
+  USING (true);
+
+CREATE POLICY "Admins and editors can update clan settings" ON public.clan_settings
+  FOR UPDATE TO authenticated
+  USING ((SELECT public.is_active_admin_or_editor()))
+  WITH CHECK ((SELECT public.is_active_admin_or_editor()));
+
+-- ─── 7. Extra Live-DB Tables (guarded with to_regclass for fresh installs) ────
+
+DO $extra_live_tables$
+BEGIN
+  IF to_regclass('public.user_deletion_queue') IS NOT NULL THEN
+    ALTER TABLE public.user_deletion_queue ENABLE ROW LEVEL SECURITY;
+    REVOKE ALL ON public.user_deletion_queue FROM PUBLIC, anon, authenticated;
+    GRANT ALL ON public.user_deletion_queue TO service_role;
+    DROP POLICY IF EXISTS "Active admins read deletion queue" ON public.user_deletion_queue;
+    CREATE POLICY "Active admins read deletion queue" ON public.user_deletion_queue
+      FOR SELECT TO authenticated
+      USING ((SELECT public.is_active_admin()));
+  END IF;
+
+  IF to_regclass('public.user_deletion_audit') IS NOT NULL THEN
+    ALTER TABLE public.user_deletion_audit ENABLE ROW LEVEL SECURITY;
+    REVOKE ALL ON public.user_deletion_audit FROM PUBLIC, anon, authenticated;
+    GRANT ALL ON public.user_deletion_audit TO service_role;
+    DROP POLICY IF EXISTS "Active admins read deletion audit" ON public.user_deletion_audit;
+    CREATE POLICY "Active admins read deletion audit" ON public.user_deletion_audit
+      FOR SELECT TO authenticated
+      USING ((SELECT public.is_active_admin()));
+  END IF;
+
+  IF to_regclass('public.keep_alive_logs') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "Allow public inserts" ON public.keep_alive_logs;
+    ALTER TABLE public.keep_alive_logs ENABLE ROW LEVEL SECURITY;
+    REVOKE ALL ON public.keep_alive_logs FROM PUBLIC, anon, authenticated;
+    GRANT ALL ON public.keep_alive_logs TO service_role;
+  END IF;
+END;
+$extra_live_tables$;
+
+-- ─── 8. Atomic Scoped Child Creation RPC ──────────────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.create_person_in_family(
   person_input jsonb,
@@ -329,7 +678,7 @@ $$;
 REVOKE ALL ON FUNCTION public.create_person_in_family(jsonb, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_person_in_family(jsonb, uuid) TO authenticated;
 
--- ─── 5. Revoke Active Auth Sessions on Suspension ─────────────────────────────
+-- ─── 9. Revoke Active Auth Sessions on Suspension ─────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.revoke_suspended_sessions()
 RETURNS trigger
@@ -353,7 +702,7 @@ CREATE TRIGGER revoke_suspended_sessions
   FOR EACH ROW
   EXECUTE FUNCTION public.revoke_suspended_sessions();
 
--- ─── 6. Private Storage Bucket for Documents ──────────────────────────────────
+-- ─── 10. Private Storage Bucket for Documents ─────────────────────────────────
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (
@@ -431,12 +780,12 @@ CREATE POLICY "Read permitted document files" ON storage.objects
     )
   );
 
--- ─── 7. Close Direct Anonymous Registration Inserts ───────────────────────────
+-- ─── 11. Close Direct Anonymous Registration Inserts ──────────────────────────
 
 DROP POLICY IF EXISTS "Anyone can submit registration" ON public.member_registrations;
 REVOKE INSERT ON public.member_registrations FROM anon, authenticated;
 
--- ─── 8. Shared PostgreSQL Rate Limit Store (service_role only) ────────────────
+-- ─── 12. Shared PostgreSQL Rate Limit Store (service_role only) ───────────────
 
 CREATE TABLE IF NOT EXISTS public.api_rate_limits (
   key text PRIMARY KEY CHECK (length(key) <= 160),
