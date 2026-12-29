@@ -68,8 +68,8 @@ export function RegisterMemberForm() {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center space-y-6">
         <CheckCircle className="h-16 w-16 text-green-500 mx-auto" />
-        <h1 className="text-2xl font-bold text-gray-900">Ghi danh thành công!</h1>
-        <p className="text-gray-600">
+        <h1 className="text-2xl font-bold text-foreground">Ghi danh thành công!</h1>
+        <p className="text-muted-foreground">
           Thông tin của bạn đã được gửi đến ban quản trị {cs?.clan_name ?? 'dòng họ'}.
           Sau khi được xét duyệt, bạn sẽ được thêm vào gia phả.
         </p>
@@ -77,7 +77,7 @@ export function RegisterMemberForm() {
           <Link href="/welcome" className="text-sm text-primary hover:underline">
             Về trang chủ
           </Link>
-          <span className="text-gray-300">|</span>
+          <span className="text-border">|</span>
           <Link href="/council" className="text-sm text-primary hover:underline">
             Xem hội đồng gia tộc
           </Link>
@@ -89,11 +89,11 @@ export function RegisterMemberForm() {
   return (
     <div className="max-w-2xl mx-auto px-4 py-12 space-y-8">
       <div className="text-center space-y-3">
-        <h1 className="text-3xl font-bold text-gray-900 flex items-center justify-center gap-2">
+        <h1 className="text-3xl font-bold text-foreground flex items-center justify-center gap-2">
           <UserPlus className="h-7 w-7" />
           Đăng ký thành viên
         </h1>
-        <p className="text-gray-600">
+        <p className="text-muted-foreground">
           Dành cho con cháu {cs?.clan_name ?? 'dòng họ'} sống xa muốn ghi danh vào gia phả
         </p>
       </div>

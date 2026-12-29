@@ -145,6 +145,48 @@ describe('handleRpc — is_person_in_subtree', () => {
   });
 });
 
+// ─── search_people_advanced ──────────────────────────────────────────────────
+
+describe('handleRpc — search_people_advanced', () => {
+  beforeEach(() => {
+    insertPerson(db, 's1', { display_name: 'Nguyễn Văn An', generation: 1 });
+    insertPerson(db, 's2', { display_name: 'Đặng Thị Hồng', generation: 2 });
+    insertPerson(db, 's3', { display_name: 'Trần Quốc Tuấn', generation: 2 });
+  });
+
+  it('TC-RPC-010: finds Vietnamese names without diacritics (including đ -> d)', () => {
+    const r1 = handleRpc(db, 'search_people_advanced', {
+      search_term: 'nguyen van',
+      ignore_acc: true,
+    });
+    expect(r1.error).toBeNull();
+    expect((r1.data as { id: string }[]).map((p) => p.id)).toEqual(['s1']);
+
+    const r2 = handleRpc(db, 'search_people_advanced', {
+      search_term: 'dang thi hong',
+      ignore_acc: true,
+    });
+    expect(r2.error).toBeNull();
+    expect((r2.data as { id: string }[]).map((p) => p.id)).toEqual(['s2']);
+  });
+
+  it('TC-RPC-011: respects exact diacritics when ignore_acc is false', () => {
+    const miss = handleRpc(db, 'search_people_advanced', {
+      search_term: 'nguyen van',
+      ignore_acc: false,
+    });
+    expect(miss.error).toBeNull();
+    expect(miss.data).toEqual([]);
+
+    const hit = handleRpc(db, 'search_people_advanced', {
+      search_term: 'Nguyễn',
+      ignore_acc: false,
+    });
+    expect(hit.error).toBeNull();
+    expect((hit.data as { id: string }[]).map((p) => p.id)).toEqual(['s1']);
+  });
+});
+
 // ─── Unknown RPC ───────────────────────────────────────────────────────────
 
 describe('handleRpc — unknown function', () => {

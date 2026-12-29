@@ -509,7 +509,18 @@ chore/upgrade-deps
 - Secondary defense layer (primary = Supabase GoTrue config)
 
 ### Known Issues (Backlog)
-- `SEC-CRIT-01` P0: No file size limit on `/api/media` upload → add `MAX_FILE_SIZE` check
-- `SEC-CRIT-02` P0: No MIME type validation on upload → validate `file.type` allowlist
-- `SEC-CRIT-03` P1: Import manifest column names not whitelisted → SQL injection via column names
-- `SEC-WARN-02` P2: `deleteDocumentFile` path extraction fragile (multiple `/media/` segments)
+- ~~`SEC-CRIT-01` P0: No file size limit on upload~~ → FIXED (`MAX_FILE_SIZE` / `MAX_DOCUMENT_SIZE` = 50MB in `/api/media` and `supabase-data-documents.ts`)
+- ~~`SEC-CRIT-02` P0: No MIME type validation on upload~~ → FIXED (allowlist enforced in `/api/media` and `supabase-data-documents.ts`)
+- ~~`SEC-CRIT-03` P1: Import manifest column names not whitelisted~~ → FIXED (per-table `TABLE_COLUMNS` allowlist + Zip Slip guard via `resolveSafePath` in `/api/backup/restore`)
+- `SEC-WARN-02` P2: Legacy `/media/` path extraction retained only as fallback while migrating old rows to private `documents` bucket
+
+### Security & Feature Upgrades (2026-12-29)
+- Migrations: `20261229000021_security_enforcement.sql`, `20261229000022_google_login.sql`, `20261229000023_search_people_unaccent.sql`
+- Server auth guards (`src/lib/server-session.ts`) enforce `has_secure_session()` (MFA AAL2 + non-suspended) on `/api/backup`, `/api/backup/restore`, `/api/export/gedcom`, `/api/documents/[id]/file`, and `deleteUserAccount` server action
+- Private `documents` bucket + signed URL proxy (`/api/documents/[id]/file`) + migration script (`scripts/migrate-private-documents.mjs`)
+- Server-side rate-limited registration (`POST /api/registrations` + `consume_api_limit` RPC)
+- CSP & security headers added to both `frontend/vercel.json` and `frontend/next.config.ts`
+- Google OAuth (`/auth/callback`) and cross-device email link handler (`/auth/confirm`)
+- Light / Dark / System mode (`next-themes` `ThemeProvider` + `ThemeToggle`)
+- Optimized O(N) family tree layout (`src/components/tree/family-tree-layout.ts`), memoized pure SVG nodes, native wheel zoom, auto-collapse generation selector, unaccented Vietnamese search (DB RPC + desktop SQLite + tree dropdown), and center-on-node
+- Full rollout checklist: `docs/04-build/UPGRADE-SECURITY-FEATURES-GUIDE.md`

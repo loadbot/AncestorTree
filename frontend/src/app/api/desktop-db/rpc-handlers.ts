@@ -2,16 +2,17 @@
  * @project AncestorTree
  * @file src/app/api/desktop-db/rpc-handlers.ts
  * @description RPC function handlers for desktop mode.
- *              Implements is_person_in_subtree (DFS via CTE).
- * @version 1.0.0
- * @updated 2026-02-26
+ *              Implements is_person_in_subtree and search_people_advanced.
+ * @version 1.1.0
+ * @updated 2026-12-29
  */
 
 import type { Database } from 'sql.js';
+import { removeVietnameseDiacritics } from '@/lib/format-utils';
 
 /**
  * Check if target_id is in the subtree rooted at root_id.
- * Uses iterative DFS through families/children tables.
+ * Uses iterative BFS through families/children tables.
  */
 function isPersonInSubtree(
   db: Database,
@@ -20,7 +21,6 @@ function isPersonInSubtree(
 ): boolean {
   if (rootId === targetId) return true;
 
-  // BFS through family tree using parameterized queries
   const visited = new Set<string>();
   const queue = [rootId];
 
@@ -37,7 +37,6 @@ function isPersonInSubtree(
       if (visited.has(currentId)) continue;
       visited.add(currentId);
 
-      // Find families where this person is a parent
       familyStmt.bind([currentId, currentId]);
       const familyIds: string[] = [];
       while (familyStmt.step()) {
@@ -46,7 +45,6 @@ function isPersonInSubtree(
       }
 
       for (const familyId of familyIds) {
-        // Find children in this family
         childStmt.bind([familyId]);
         while (childStmt.step()) {
           const childRow = childStmt.getAsObject() as Record<string, unknown>;
@@ -64,6 +62,41 @@ function isPersonInSubtree(
   }
 
   return false;
+}
+
+/**
+ * Vietnamese accent-insensitive search matching PostgreSQL `search_people_advanced`.
+ */
+function searchPeopleAdvancedSqlite(
+  db: Database,
+  searchTerm: string,
+  ignoreAccents: boolean,
+): Record<string, unknown>[] {
+  const unescaped = searchTerm.replace(/\\([%_\\])/g, '$1').trim();
+  if (!unescaped) return [];
+
+  const needle = ignoreAccents
+    ? removeVietnameseDiacritics(unescaped)
+    : unescaped.toLowerCase();
+
+  const stmt = db.prepare('SELECT * FROM people ORDER BY display_name ASC');
+  const matches: Record<string, unknown>[] = [];
+  try {
+    while (stmt.step()) {
+      const row = stmt.getAsObject() as Record<string, unknown>;
+      const name = String(row.display_name ?? '');
+      const haystack = ignoreAccents
+        ? removeVietnameseDiacritics(name)
+        : name.toLowerCase();
+      if (haystack.includes(needle)) {
+        matches.push(row);
+        if (matches.length >= 20) break;
+      }
+    }
+  } finally {
+    stmt.free();
+  }
+  return matches;
 }
 
 export interface RpcResult {
@@ -86,6 +119,13 @@ export function handleRpc(
       }
       const result = isPersonInSubtree(db, rootId, targetId);
       return { data: result, error: null };
+    }
+
+    case 'search_people_advanced': {
+      const searchTerm = typeof params.search_term === 'string' ? params.search_term : '';
+      const ignoreAcc = params.ignore_acc !== false;
+      const rows = searchPeopleAdvancedSqlite(db, searchTerm, ignoreAcc);
+      return { data: rows, error: null };
     }
 
     default:

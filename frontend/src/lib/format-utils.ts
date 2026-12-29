@@ -1,9 +1,9 @@
 /**
  * @project AncestorTree
  * @file src/lib/format-utils.ts
- * @description Shared formatting utilities — relative time, initials
- * @version 1.0.0
- * @updated 2026-03-09
+ * @description Shared formatting utilities — relative time, initials, Vietnamese diacritic normalization
+ * @version 1.1.0
+ * @updated 2026-12-29
  */
 
 export function getRelativeTime(dateStr: string): string {
@@ -25,4 +25,17 @@ export function getInitials(name: string): string {
   return parts.length > 1
     ? (parts[parts.length - 1][0] ?? '?').toUpperCase()
     : (parts[0][0] ?? '?').toUpperCase();
+}
+
+/**
+ * Strip Vietnamese tone marks and normalize `đ`/`Đ` to `d` in lowercase form
+ * for accent-insensitive search matching.
+ */
+export function removeVietnameseDiacritics(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase();
 }

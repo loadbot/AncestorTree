@@ -1,9 +1,9 @@
 /**
  * @project AncestorTree
  * @file src/app/(auth)/login/page.tsx
- * @description Login page — email+password or OTP email (configurable)
- * @version 2.1.0
- * @updated 2026-03-22
+ * @description Login page — email+password, OTP email, or Google OAuth (configurable) with MFA AAL2 enforcement
+ * @version 3.0.0
+ * @updated 2026-12-29
  */
 
 'use client';
@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/components/auth/auth-provider';
 import { supabase } from '@/lib/supabase';
+import { safeNextPath } from '@/lib/auth-redirect';
 import { toast } from 'sonner';
 import { CLAN_NAME } from '@/lib/clan-config';
 import { useClanSettings } from '@/hooks/use-clan-settings';
@@ -102,9 +103,9 @@ function TotpStep({ factorId, onSuccess, onBack }: TotpStepProps) {
 
   return (
     <form onSubmit={handleVerify} className="space-y-4">
-      <div className="flex items-center gap-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200">
-        <ShieldCheck className="h-5 w-5 text-emerald-600 shrink-0" />
-        <p className="text-sm text-emerald-800">
+      <div className="flex items-center gap-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 dark:bg-emerald-950/50 dark:border-emerald-800">
+        <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        <p className="text-sm text-emerald-800 dark:text-emerald-200">
           Nhập mã 6 chữ số từ ứng dụng xác thực (Google Authenticator).
         </p>
       </div>
@@ -151,10 +152,11 @@ function TotpStep({ factorId, onSuccess, onBack }: TotpStepProps) {
 // ─── OTP Email step ────────────────────────────────────────────────────────────
 
 interface OtpStepProps {
-  onBack: () => void;
+  onBack?: () => void;
+  onAuthenticated: () => Promise<void>;
 }
 
-function OtpEmailForm({ onBack }: OtpStepProps) {
+function OtpEmailForm({ onBack, onAuthenticated }: OtpStepProps) {
   const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
   const [otpEmail, setOtpEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -171,7 +173,6 @@ function OtpEmailForm({ onBack }: OtpStepProps) {
         options: { shouldCreateUser: false },
       });
       if (error) {
-        // shouldCreateUser=false → Supabase returns error for unregistered email
         if (error.message?.toLowerCase().includes('signups not allowed')) {
           toast.error('Email này chưa có tài khoản. Vui lòng đăng ký trước.');
         } else {
@@ -208,8 +209,7 @@ function OtpEmailForm({ onBack }: OtpStepProps) {
         setOtpCode('');
         return;
       }
-      toast.success('Đăng nhập thành công!');
-      window.location.replace('/');
+      await onAuthenticated();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Đăng nhập thất bại');
       setOtpCode('');
@@ -221,9 +221,9 @@ function OtpEmailForm({ onBack }: OtpStepProps) {
   if (otpStep === 'code') {
     return (
       <form onSubmit={handleVerifyOtp} className="space-y-4">
-        <div className="flex items-center gap-3 p-3 rounded-lg bg-blue-50 border border-blue-200">
-          <Mail className="h-5 w-5 text-blue-600 shrink-0" />
-          <p className="text-sm text-blue-800">
+        <div className="flex items-center gap-3 p-3 rounded-lg bg-blue-50 border border-blue-200 dark:bg-blue-950/50 dark:border-blue-800">
+          <Mail className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0" />
+          <p className="text-sm text-blue-800 dark:text-blue-200">
             Mã OTP đã gửi đến <strong>{otpEmail}</strong>. Kiểm tra hộp thư (kể cả spam).
           </p>
         </div>
@@ -265,9 +265,9 @@ function OtpEmailForm({ onBack }: OtpStepProps) {
 
   return (
     <form onSubmit={handleSendOtp} className="space-y-4">
-      <div className="flex items-center gap-3 p-3 rounded-lg bg-blue-50 border border-blue-200">
-        <Mail className="h-5 w-5 text-blue-600 shrink-0" />
-        <p className="text-sm text-blue-800">
+      <div className="flex items-center gap-3 p-3 rounded-lg bg-blue-50 border border-blue-200 dark:bg-blue-950/50 dark:border-blue-800">
+        <Mail className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0" />
+        <p className="text-sm text-blue-800 dark:text-blue-200">
           Nhập email đã đăng ký — chúng tôi sẽ gửi mã OTP 6 chữ số để đăng nhập ngay, không cần mật khẩu.
         </p>
       </div>
@@ -288,10 +288,12 @@ function OtpEmailForm({ onBack }: OtpStepProps) {
           <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Đang gửi mã...</>
         ) : 'Gửi mã OTP'}
       </Button>
-      <Button type="button" variant="ghost" className="w-full" onClick={onBack}>
-        <ArrowLeft className="h-4 w-4 mr-2" />
-        Đăng nhập bằng mật khẩu
-      </Button>
+      {onBack && (
+        <Button type="button" variant="ghost" className="w-full" onClick={onBack}>
+          <ArrowLeft className="h-4 w-4 mr-2" />
+          Đăng nhập bằng mật khẩu
+        </Button>
+      )}
     </form>
   );
 }
@@ -311,30 +313,63 @@ function getLockoutSec(failCount: number): number {
   return sec;
 }
 
+function GoogleIcon() {
+  return (
+    <svg className="h-4 w-4 mr-2 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+      />
+    </svg>
+  );
+}
+
 // ─── Inner login form ──────────────────────────────────────────────────────────
 
 function LoginForm() {
   const searchParams = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
+  const mfaRequiredParam = searchParams.get('mfa') === '1';
+
   const { signIn } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const { data: cs } = useClanSettings();
   const clanName = cs?.clan_name ?? CLAN_NAME;
   const parts = clanName.trim().split(' ');
   const clanInitial = parts.length > 1 ? (parts[parts.length - 1][0] ?? '?') : (parts[0][0] ?? '?');
 
-  // Determine enabled methods (default: both)
   const enabledMethods: LoginMethod[] = cs?.login_config?.methods ?? ['email_password', 'email_otp'];
   const hasPassword = enabledMethods.includes('email_password');
   const hasOtp = enabledMethods.includes('email_otp');
+  const hasGoogle = enabledMethods.includes('google');
 
-  // Active tab: default to password if enabled, else OTP
-  const defaultTab: 'password' | 'otp' = hasPassword ? 'password' : 'otp';
-  const [activeTab, setActiveTab] = useState<'password' | 'otp'>(defaultTab);
+  const [selectedTab, setSelectedTab] = useState<'password' | 'otp' | null>(null);
+  const activeTab: 'password' | 'otp' | null =
+    selectedTab === 'password' && hasPassword
+      ? 'password'
+      : selectedTab === 'otp' && hasOtp
+      ? 'otp'
+      : hasPassword
+      ? 'password'
+      : hasOtp
+      ? 'otp'
+      : null;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-
-  // MFA state
   const [totpFactorId, setTotpFactorId] = useState<string | null>(null);
 
   // Client-side brute-force backoff
@@ -357,10 +392,48 @@ function LoginForm() {
   const isLocked = lockedUntil > Date.now();
 
   useEffect(() => {
-    if (searchParams.get('error') === 'suspended') {
+    const err = searchParams.get('error');
+    if (err === 'suspended') {
       toast.error('Tài khoản của bạn đã bị khoá. Vui lòng liên hệ quản trị viên.');
+    } else if (err === 'oauth') {
+      toast.error('Đăng nhập bằng Google không thành công. Vui lòng thử lại.');
+    } else if (err === 'magic_link') {
+      toast.error('Liên kết đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu lại.');
     }
   }, [searchParams]);
+
+  // If redirected here with ?mfa=1 (e.g. after OAuth/Magic Link or from proxy.ts), open TOTP step
+  useEffect(() => {
+    if (!mfaRequiredParam) return;
+    let cancelled = false;
+    (async () => {
+      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (cancelled) return;
+      if (aalData?.currentLevel === 'aal1' && aalData?.nextLevel === 'aal2') {
+        const { data: factorsData } = await supabase.auth.mfa.listFactors();
+        if (cancelled) return;
+        const totp = factorsData?.totp?.find((f) => f.status === 'verified');
+        if (totp) {
+          setTotpFactorId(totp.id);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [mfaRequiredParam]);
+
+  const completeAuthenticatedFlow = async () => {
+    const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aalData?.currentLevel === 'aal1' && aalData?.nextLevel === 'aal2') {
+      const { data: factorsData } = await supabase.auth.mfa.listFactors();
+      const totp = factorsData?.totp?.find((f) => f.status === 'verified');
+      if (totp) {
+        setTotpFactorId(totp.id);
+        return;
+      }
+    }
+    toast.success('Đăng nhập thành công!');
+    window.location.replace(nextPath);
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -369,23 +442,9 @@ function LoginForm() {
 
     try {
       await signIn(email, password);
-
       setFailCount(0);
       setLockedUntil(0);
-
-      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (aalData?.currentLevel === 'aal1' && aalData?.nextLevel === 'aal2') {
-        const { data: factorsData } = await supabase.auth.mfa.listFactors();
-        const totp = factorsData?.totp?.find((f) => f.status === 'verified');
-        if (totp) {
-          setTotpFactorId(totp.id);
-          setIsLoading(false);
-          return;
-        }
-      }
-
-      toast.success('Đăng nhập thành công!');
-      window.location.replace('/');
+      await completeAuthenticatedFlow();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Đăng nhập thất bại';
       const newFails = failCount + 1;
@@ -402,7 +461,26 @@ function LoginForm() {
     }
   };
 
-  const handleTotpSuccess = () => window.location.replace('/');
+  const handleGoogleLogin = async () => {
+    setIsGoogleLoading(true);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
+        },
+      });
+      if (error) {
+        toast.error(error.message || 'Không thể khởi tạo đăng nhập Google.');
+        setIsGoogleLoading(false);
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Đăng nhập Google thất bại.');
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleTotpSuccess = () => window.location.replace(nextPath);
 
   const handleTotpBack = async () => {
     await supabase.auth.signOut();
@@ -410,7 +488,6 @@ function LoginForm() {
     setPassword('');
   };
 
-  // Determine card title/description based on current view
   let cardTitle = 'Đăng nhập';
   let cardDescription = 'Cổng thông tin gia phả';
   if (totpFactorId) {
@@ -422,7 +499,7 @@ function LoginForm() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-background dark:to-muted p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="text-center">
           <div className="mx-auto w-12 h-12 bg-emerald-600 rounded-lg flex items-center justify-center text-white font-bold text-xl mb-4">
@@ -440,15 +517,15 @@ function LoginForm() {
             />
           ) : (
             <>
-              {/* Tab switcher — only shown when both methods are enabled */}
+              {/* Tab switcher — only shown when both email methods are enabled */}
               {hasPassword && hasOtp && (
                 <div className="flex rounded-lg border bg-muted/40 p-1 mb-5 gap-1">
                   <button
                     type="button"
-                    onClick={() => setActiveTab('password')}
+                    onClick={() => setSelectedTab('password')}
                     className={`flex-1 flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
                       activeTab === 'password'
-                        ? 'bg-white shadow-sm text-foreground'
+                        ? 'bg-background shadow-sm text-foreground'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -457,10 +534,10 @@ function LoginForm() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('otp')}
+                    onClick={() => setSelectedTab('otp')}
                     className={`flex-1 flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
                       activeTab === 'otp'
-                        ? 'bg-white shadow-sm text-foreground'
+                        ? 'bg-background shadow-sm text-foreground'
                         : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
@@ -497,7 +574,7 @@ function LoginForm() {
                       />
                     </div>
                     <div className="flex justify-end">
-                      <Link href="/forgot-password" className="text-sm text-emerald-600 hover:underline">
+                      <Link href="/forgot-password" className="text-sm text-emerald-600 dark:text-emerald-400 hover:underline">
                         Quên mật khẩu?
                       </Link>
                     </div>
@@ -512,7 +589,7 @@ function LoginForm() {
 
                   <div className="mt-4 text-center text-sm">
                     <span className="text-muted-foreground">Chưa có tài khoản? </span>
-                    <Link href="/register" className="text-emerald-600 hover:underline">
+                    <Link href="/register" className="text-emerald-600 dark:text-emerald-400 hover:underline">
                       Đăng ký
                     </Link>
                   </div>
@@ -521,7 +598,40 @@ function LoginForm() {
 
               {/* OTP email login */}
               {activeTab === 'otp' && hasOtp && (
-                <OtpEmailForm onBack={() => setActiveTab('password')} />
+                <OtpEmailForm
+                  onBack={hasPassword ? () => setSelectedTab('password') : undefined}
+                  onAuthenticated={completeAuthenticatedFlow}
+                />
+              )}
+
+              {/* Google OAuth */}
+              {hasGoogle && (
+                <div className={activeTab ? 'mt-5 space-y-4' : 'space-y-4'}>
+                  {activeTab && (
+                    <div className="relative">
+                      <div className="absolute inset-0 flex items-center">
+                        <span className="w-full border-t" />
+                      </div>
+                      <div className="relative flex justify-center text-xs uppercase">
+                        <span className="bg-card px-2 text-muted-foreground">Hoặc</span>
+                      </div>
+                    </div>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    onClick={handleGoogleLogin}
+                    disabled={isGoogleLoading}
+                  >
+                    {isGoogleLoading ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <GoogleIcon />
+                    )}
+                    Tiếp tục với Google
+                  </Button>
+                </div>
               )}
             </>
           )}

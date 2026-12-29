@@ -101,6 +101,28 @@ export async function deletePerson(id: string): Promise<void> {
   if (error) throw error;
 }
 
+export async function createPersonInFamily(
+  input: CreatePersonInput,
+  familyId: string,
+): Promise<Person> {
+  if (process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true') {
+    const person = await createPerson(input);
+    await addChildToFamily(familyId, person.id, 99);
+    return person;
+  }
+
+  const sanitized = Object.fromEntries(
+    Object.entries(input).filter(([, v]) => v !== '' && v !== undefined)
+  );
+  const { data, error } = await supabase.rpc('create_person_in_family', {
+    person_input: sanitized,
+    parent_family: familyId,
+  });
+
+  if (error) throw error;
+  return data as Person;
+}
+
 export async function searchPeople(query: string): Promise<Person[]> {
   // Escape LIKE special characters to prevent pattern injection
   const escaped = query.replace(/[%_\\]/g, '\\$&');
@@ -113,6 +135,36 @@ export async function searchPeople(query: string): Promise<Person[]> {
 
   if (error) throw error;
   return data || [];
+}
+
+/**
+ * Vietnamese accent-insensitive search via `search_people_advanced` RPC.
+ * Falls back cleanly to `searchPeople` if migration 23 has not been applied yet.
+ */
+export async function searchPeopleAdvanced(
+  query: string,
+  ignoreAccents = true,
+): Promise<Person[]> {
+  const escaped = query.replace(/[%_\\]/g, '\\$&');
+  const { data, error } = await supabase.rpc('search_people_advanced', {
+    search_term: escaped,
+    ignore_acc: ignoreAccents,
+  });
+
+  if (error) {
+    const code = (error as { code?: string }).code;
+    const msg = error.message ?? '';
+    if (
+      code === '42883' ||
+      code === 'PGRST202' ||
+      msg.includes('search_people_advanced')
+    ) {
+      return searchPeople(query);
+    }
+    throw error;
+  }
+
+  return (data as Person[] | null) || [];
 }
 
 export async function getPeopleByGeneration(generation: number): Promise<Person[]> {

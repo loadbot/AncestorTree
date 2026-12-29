@@ -1,9 +1,9 @@
 /**
  * @project AncestorTree
  * @file src/hooks/use-people.ts
- * @description React Query hooks for people data
- * @version 1.0.0
- * @updated 2026-02-24
+ * @description React Query hooks for people data (includes unaccented search and scoped child creation)
+ * @version 2.0.0
+ * @updated 2026-12-29
  */
 
 'use client';
@@ -13,9 +13,10 @@ import {
   getPeople,
   getPerson,
   createPerson,
+  createPersonInFamily,
   updatePerson,
   deletePerson,
-  searchPeople,
+  searchPeopleAdvanced,
   getPeopleByGeneration,
   getStats,
 } from '@/lib/supabase-data';
@@ -28,7 +29,8 @@ export const peopleKeys = {
   list: (filters: Record<string, unknown>) => [...peopleKeys.lists(), filters] as const,
   details: () => [...peopleKeys.all, 'detail'] as const,
   detail: (id: string) => [...peopleKeys.details(), id] as const,
-  search: (query: string) => [...peopleKeys.all, 'search', query] as const,
+  search: (query: string, ignoreAccents = true) =>
+    [...peopleKeys.all, 'search', query, ignoreAccents] as const,
   byGeneration: (gen: number) => [...peopleKeys.all, 'generation', gen] as const,
   stats: () => [...peopleKeys.all, 'stats'] as const,
 };
@@ -39,7 +41,7 @@ export function usePeople() {
   return useQuery({
     queryKey: peopleKeys.lists(),
     queryFn: getPeople,
-    staleTime: 5 * 60 * 1000, // 5 minutes
+    staleTime: 5 * 60 * 1000,
   });
 }
 
@@ -52,9 +54,13 @@ export function usePerson(id: string | undefined) {
 }
 
 export function useSearchPeople(query: string) {
+  return useSearchPeopleAdvanced(query, true);
+}
+
+export function useSearchPeopleAdvanced(query: string, ignoreAccents = true) {
   return useQuery({
-    queryKey: peopleKeys.search(query),
-    queryFn: () => searchPeople(query),
+    queryKey: peopleKeys.search(query, ignoreAccents),
+    queryFn: () => searchPeopleAdvanced(query, ignoreAccents),
     enabled: query.length >= 2,
   });
 }
@@ -70,7 +76,7 @@ export function useStats() {
   return useQuery({
     queryKey: peopleKeys.stats(),
     queryFn: getStats,
-    staleTime: 5 * 60 * 1000, // 5 minutes
+    staleTime: 5 * 60 * 1000,
   });
 }
 
@@ -78,7 +84,7 @@ export function useStats() {
 
 export function useCreatePerson() {
   const queryClient = useQueryClient();
-  
+
   return useMutation({
     mutationFn: (input: CreatePersonInput) => createPerson(input),
     onSuccess: () => {
@@ -87,26 +93,43 @@ export function useCreatePerson() {
   });
 }
 
+export function useCreatePersonInFamily() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ input, familyId }: { input: CreatePersonInput; familyId: string }) =>
+      createPersonInFamily(input, familyId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: peopleKeys.all });
+      queryClient.invalidateQueries({ queryKey: ['families'] });
+      queryClient.invalidateQueries({ queryKey: ['tree'] });
+    },
+  });
+}
+
 export function useUpdatePerson() {
   const queryClient = useQueryClient();
-  
+
   return useMutation({
-    mutationFn: ({ id, input }: { id: string; input: UpdatePersonInput }) => 
+    mutationFn: ({ id, input }: { id: string; input: UpdatePersonInput }) =>
       updatePerson(id, input),
     onSuccess: (_, { id }) => {
       queryClient.invalidateQueries({ queryKey: peopleKeys.detail(id) });
       queryClient.invalidateQueries({ queryKey: peopleKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: ['tree'] });
     },
   });
 }
 
 export function useDeletePerson() {
   const queryClient = useQueryClient();
-  
+
   return useMutation({
     mutationFn: (id: string) => deletePerson(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: peopleKeys.all });
+      queryClient.invalidateQueries({ queryKey: ['families'] });
+      queryClient.invalidateQueries({ queryKey: ['tree'] });
     },
   });
 }
