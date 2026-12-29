@@ -54,14 +54,15 @@ Lưu ý:
 
 ## 3. Cấu hình Google OAuth & Magic Link (`/auth/confirm`)
 
-### Google OAuth
+### Google Login (`signInWithIdToken` — hiển thị trực tiếp tên miền của bạn)
 1. Trong **Google Cloud Console → Auth Platform / Credentials**, tạo OAuth Client loại **Web application**.
-2. **Authorized JavaScript origins:** thêm domain Vercel của bạn (ví dụ `https://<your-app>.vercel.app`).
-3. **Authorized redirect URIs:** dán đúng Callback URL từ Supabase (`https://<project-ref>.supabase.co/auth/v1/callback`).
-4. Trong **Supabase Dashboard → Authentication → Sign In / Providers → Google**: bật provider và nhập Client ID / Client Secret.
-5. Trong **Supabase Dashboard → Authentication → URL Configuration**:
-   - Thêm `<your-origin>/auth/callback` vào **Redirect URLs**.
-   - Thêm `<your-origin>/auth/confirm` vào **Redirect URLs**.
+2. **Authorized JavaScript origins:** thêm domain site của bạn (ví dụ `https://giapha.la.id.vn`).
+3. **Authorized redirect URIs:** giữ `https://<project-ref>.supabase.co/auth/v1/callback` (cho fallback OAuth nếu trình duyệt chặn script GIS).
+4. Trong **Supabase Dashboard → Authentication → Sign In / Providers → Google**: bật provider, nhập Client ID và Client Secret khớp với OAuth Client. **Giữ tắt (OFF)** mục *Skip nonce checks* vì code đã xác thực nonce SHA-256.
+5. Trong **Vercel → Project Settings → Environment Variables**: thêm biến `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (giá trị là Web Client ID công khai, **không** dùng Client Secret), sau đó redeploy. Khi đặt biến này, popup Google sẽ hiển thị trực tiếp domain của bạn ngay trên gói Supabase Free.
+6. Trong **Supabase Dashboard → Authentication → URL Configuration**:
+   - **Site URL:** đặt thành `<your-origin>` (ví dụ `https://giapha.la.id.vn`).
+   - Thêm `<your-origin>/auth/callback`, `<your-origin>/auth/confirm` và `<your-origin>/auth/**` vào **Redirect URLs**.
    - Giữ lại `<your-origin>/reset-password` nếu cần tương thích link cũ.
 
 Tài khoản Google mới vẫn mặc định là `viewer` chưa xác minh (`is_verified = false`) và cần quản trị viên duyệt.

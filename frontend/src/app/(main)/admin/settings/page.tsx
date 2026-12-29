@@ -583,7 +583,7 @@ export default function AdminSettingsPage() {
               <div className="flex-1">
                 <p className="font-medium text-sm">Đăng nhập bằng Google</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Cho phép thành viên đăng nhập nhanh bằng tài khoản Google. Cần bật thêm provider Google trong Supabase Dashboard → Authentication → Providers.
+                  Cho phép thành viên đăng nhập nhanh bằng tài khoản Google. Cần bật provider Google trong Supabase Dashboard → Authentication → Providers. Đặt thêm biến môi trường <code className="font-mono text-[11px]">NEXT_PUBLIC_GOOGLE_CLIENT_ID</code> trên Vercel để hiển thị trực tiếp tên miền của bạn qua Google Identity Services (<code className="font-mono text-[11px]">signInWithIdToken</code>).
                 </p>
                 <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">Tài khoản mới vẫn cần quản trị viên duyệt trước khi xem dữ liệu</p>
               </div>

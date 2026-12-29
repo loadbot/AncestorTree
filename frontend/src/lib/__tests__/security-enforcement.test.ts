@@ -8,6 +8,7 @@
  * @updated 2026-12-29
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { describe, it, expect, afterEach } from 'vitest';
@@ -24,6 +25,7 @@ import {
   validateDocumentFile,
 } from '@/lib/supabase-data-documents';
 import { removeVietnameseDiacritics } from '@/lib/format-utils';
+import { generateGoogleNoncePair } from '@/lib/google-nonce';
 
 describe('safeNextPath', () => {
   it('allows valid internal relative paths with query and hash', () => {
@@ -215,5 +217,41 @@ describe('migration 21 live-DB RLS hardening', () => {
     expect(sql).toContain("to_regclass('public.user_deletion_queue') IS NOT NULL");
     expect(sql).toContain("to_regclass('public.user_deletion_audit') IS NOT NULL");
     expect(sql).not.toContain('game_');
+  });
+});
+
+describe('generateGoogleNoncePair', () => {
+  it('generates 64-char hex rawNonce matching lowercase SHA-256 hashedNonce', async () => {
+    const first = await generateGoogleNoncePair();
+    const second = await generateGoogleNoncePair();
+
+    expect(first.rawNonce).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.hashedNonce).toBe(
+      createHash('sha256').update(first.rawNonce).digest('hex')
+    );
+    expect(second.rawNonce).not.toBe(first.rawNonce);
+    expect(second.hashedNonce).not.toBe(first.hashedNonce);
+  });
+});
+
+describe('Google Identity Services CSP & COOP headers', () => {
+  const frontendDir = path.resolve(__dirname, '../../..');
+  const vercelJson = fs.readFileSync(path.join(frontendDir, 'vercel.json'), 'utf8');
+  const nextConfig = fs.readFileSync(path.join(frontendDir, 'next.config.ts'), 'utf8');
+
+  it('allows Google GIS endpoints and keeps object-src/frame-ancestors locked in vercel.json and next.config.ts', () => {
+    const requiredSnippets = [
+      'https://accounts.google.com/gsi/client',
+      'https://accounts.google.com/gsi/style',
+      "frame-src 'self' https://accounts.google.com/gsi/",
+      "object-src 'none'",
+      "frame-ancestors 'none'",
+      'Cross-Origin-Opener-Policy',
+      'same-origin-allow-popups',
+    ];
+    for (const snippet of requiredSnippets) {
+      expect(vercelJson).toContain(snippet);
+      expect(nextConfig).toContain(snippet);
+    }
   });
 });
