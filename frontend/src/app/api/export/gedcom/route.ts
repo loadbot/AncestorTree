@@ -6,50 +6,28 @@
  * @updated 2026-03-09
  */
 
-import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { NextResponse, type NextRequest } from 'next/server';
 import { generateGedcom } from '@/lib/gedcom-export';
+import { secureRequestAdminOrEditor } from '@/lib/server-session';
 import type { TreeData } from '@/lib/supabase-data';
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   // Desktop mode: export handled client-side via generateGedcom()
   if (process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true') {
     return NextResponse.json({ error: 'Use client-side export in desktop mode' }, { status: 400 });
   }
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error('[export/gedcom] Missing SUPABASE_URL or SERVICE_ROLE_KEY');
-    return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
+  const session = await secureRequestAdminOrEditor(request);
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Unauthorized' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
-
-  const supabase = createClient(supabaseUrl, serviceRoleKey);
-
-  // Verify user is admin or editor
-  const authHeader = request.headers.get('authorization');
-  if (!authHeader?.startsWith('Bearer ')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  const token = authHeader.slice(7);
-  const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-  if (authError || !user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('user_id', user.id)
-    .single();
-
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'editor')) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
+  const supabase = session.client;
 
   try {
-    // Fetch all tree data using service-role (bypass RLS for full export)
+    // Query under the caller's verified JWT so RLS remains authoritative.
     const [peopleRes, familiesRes, childrenRes] = await Promise.all([
       supabase.from('people').select('*'),
       supabase.from('families').select('*'),
@@ -73,6 +51,7 @@ export async function GET(request: Request) {
       headers: {
         'Content-Type': 'text/x-gedcom; charset=utf-8',
         'Content-Disposition': `attachment; filename="ancestortree-${date}.ged"`,
+        'Cache-Control': 'private, no-store',
       },
     });
   } catch (err: unknown) {

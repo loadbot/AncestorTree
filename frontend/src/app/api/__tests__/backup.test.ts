@@ -94,7 +94,8 @@ const TABLE_COLUMNS: Record<string, Set<string>> = {
   ]),
   clan_documents: new Set([
     'id', 'title', 'description', 'file_url', 'file_type', 'file_size',
-    'category', 'tags', 'person_id', 'uploaded_by', 'created_at', 'updated_at',
+    'category', 'tags', 'person_id', 'uploaded_by', 'privacy_level',
+    'created_at', 'updated_at',
   ]),
 };
 

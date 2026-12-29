@@ -11,6 +11,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import AdmZip from 'adm-zip';
+import { secureRequestAdmin } from '@/lib/server-session';
 
 /** All tables exported (profiles skipped — CTO Obs 3: UUID remapping) */
 const EXPORT_TABLES = [
@@ -23,16 +24,33 @@ const EXPORT_TABLES = [
 
 type IncludeMedia = 'skip' | 'reference' | 'inline';
 
-const APP_VERSION = process.env.npm_package_version || '2.2.1';
+const APP_VERSION = process.env.npm_package_version || '2.5.0';
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const includeMedia: IncludeMedia = body.include_media ?? 'reference';
-
     const isDesktop =
       process.env.DESKTOP_MODE === 'true' ||
       process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
+
+    // ── Web mode auth guard (independent of middleware) ────────────────────
+    if (!isDesktop) {
+      if (request.headers.get('origin') !== request.nextUrl.origin) {
+        return NextResponse.json(
+          { error: 'Nguồn yêu cầu không hợp lệ.' },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      const admin = await secureRequestAdmin(request);
+      if (!admin) {
+        return NextResponse.json(
+          { error: 'Chỉ quản trị viên đã xác thực mới được sao lưu dữ liệu.' },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const includeMedia: IncludeMedia = body.include_media ?? 'reference';
 
     const zip = new AdmZip();
     const exportedData: Record<string, unknown[]> = {};
@@ -143,6 +161,7 @@ export async function POST(request: NextRequest) {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="${filename}"`,
         'Content-Length': String(zipBuffer.length),
+        'Cache-Control': 'no-store',
       },
     });
   } catch (err) {

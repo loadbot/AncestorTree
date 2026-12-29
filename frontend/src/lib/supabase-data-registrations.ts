@@ -17,38 +17,40 @@ const ALLOWED_CREATE_FIELDS = [
 
 /**
  * Submit a public member registration (no auth required).
- * Returns the created registration or throws on error.
+ * Web mode routes through validated & rate-limited `/api/registrations`.
+ * Desktop mode inserts directly into local SQLite via shim.
  */
-export async function submitRegistration(input: CreateRegistrationInput): Promise<MemberRegistration> {
-  // Anti-spam: honeypot must be empty
-  if (input.honeypot) {
-    // Silently "succeed" to not reveal the honeypot to bots
-    return { id: 'blocked', status: 'pending', full_name: '', gender: 1, created_at: '' } as MemberRegistration;
-  }
+export async function submitRegistration(input: CreateRegistrationInput): Promise<void> {
+  if (process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true') {
+    if (input.honeypot) return;
 
-  // Mass-assignment protection (OWASP A04)
-  const sanitized: Record<string, unknown> = {};
-  for (const key of ALLOWED_CREATE_FIELDS) {
-    if (key === 'honeypot') continue; // never persist honeypot
-    if (input[key] !== undefined && input[key] !== null && input[key] !== '') {
-      sanitized[key] = input[key];
+    const sanitized: Record<string, unknown> = {};
+    for (const key of ALLOWED_CREATE_FIELDS) {
+      if (key === 'honeypot') continue;
+      if (input[key] !== undefined && input[key] !== null && input[key] !== '') {
+        sanitized[key] = input[key];
+      }
     }
+
+    if (!sanitized.full_name || typeof sanitized.full_name !== 'string' || (sanitized.full_name as string).trim().length < 2) {
+      throw new Error('Họ tên không hợp lệ');
+    }
+
+    sanitized.full_name = (sanitized.full_name as string).trim();
+    const { error } = await supabase.from('member_registrations').insert(sanitized);
+    if (error) throw error;
+    return;
   }
 
-  if (!sanitized.full_name || typeof sanitized.full_name !== 'string' || (sanitized.full_name as string).trim().length < 2) {
-    throw new Error('Họ tên không hợp lệ');
+  const response = await fetch('/api/registrations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error((result as { error?: string }).error || 'Không gửi được đăng ký.');
   }
-
-  sanitized.full_name = (sanitized.full_name as string).trim();
-
-  const { data, error } = await supabase
-    .from('member_registrations')
-    .insert(sanitized)
-    .select()
-    .single();
-
-  if (error) throw error;
-  return data;
 }
 
 /** Get all registrations (admin/editor only). */

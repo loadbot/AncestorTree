@@ -16,7 +16,8 @@ import {
   useCreateSpouseFamily,
   useAddChildToFamilyMutation,
 } from '@/hooks/use-families';
-import { useSearchPeople, useCreatePerson } from '@/hooks/use-people';
+import { useAuth } from '@/components/auth/auth-provider';
+import { useSearchPeople, useCreatePerson, useCreatePersonInFamily } from '@/hooks/use-people';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
@@ -250,6 +251,9 @@ function AddRelationDialog({
   const [tab, setTab] = useState<'new' | 'existing'>('new');
   const [isSaving, setIsSaving] = useState(false);
   const createPersonMutation = useCreatePerson();
+  const scopedCreateMutation = useCreatePersonInFamily();
+  const { profile } = useAuth();
+  const scopedEditor = profile?.role === 'editor' && !!profile.edit_root_person_id;
   const createSpouseFamilyMutation = useCreateSpouseFamily();
   const addChildMutation = useAddChildToFamilyMutation(currentPerson.id);
 
@@ -267,7 +271,13 @@ function AddRelationDialog({
   const handleCreateNew = async (data: QuickPersonData) => {
     setIsSaving(true);
     try {
-      const newPerson = await createPersonMutation.mutateAsync({
+      if (scopedEditor && (mode !== 'child' || !targetFamilyId)) {
+        throw new Error(
+          'Biên tập viên theo nhánh chỉ có thể thêm con vào gia đình đã có trong nhánh. Vui lòng nhờ quản trị viên thay đổi quan hệ khác.'
+        );
+      }
+
+      const input = {
         handle: generateHandle(data.display_name),
         display_name: data.display_name,
         gender: data.gender,
@@ -275,23 +285,29 @@ function AddRelationDialog({
         birth_year: data.birth_year ? Number(data.birth_year) : undefined,
         is_living: true,
         is_patrilineal: data.gender === 1,
-        privacy_level: 0,
-      });
+        privacy_level: 1,
+      };
 
-      if (mode === 'spouse') {
-        await createSpouseFamilyMutation.mutateAsync({
-          personId: currentPerson.id,
-          personGender: currentPerson.gender,
-          spouseId: newPerson.id,
-        });
-      } else if (targetFamilyId) {
-        await addChildMutation.mutateAsync({
-          familyId: targetFamilyId,
-          childPersonId: newPerson.id,
-          sortOrder: 99,
-        });
+      if (scopedEditor && targetFamilyId) {
+        await scopedCreateMutation.mutateAsync({ input, familyId: targetFamilyId });
       } else {
-        throw new Error('Thiếu thông tin gia đình để thêm con');
+        const newPerson = await createPersonMutation.mutateAsync(input);
+
+        if (mode === 'spouse') {
+          await createSpouseFamilyMutation.mutateAsync({
+            personId: currentPerson.id,
+            personGender: currentPerson.gender,
+            spouseId: newPerson.id,
+          });
+        } else if (targetFamilyId) {
+          await addChildMutation.mutateAsync({
+            familyId: targetFamilyId,
+            childPersonId: newPerson.id,
+            sortOrder: 99,
+          });
+        } else {
+          throw new Error('Thiếu thông tin gia đình để thêm con');
+        }
       }
 
       toast.success(mode === 'spouse' ? 'Đã thêm vợ/chồng' : 'Đã thêm con');

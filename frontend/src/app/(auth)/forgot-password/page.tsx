@@ -29,7 +29,7 @@ export default function ForgotPasswordPage() {
 
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/reset-password`,
+        redirectTo: `${window.location.origin}/auth/confirm?next=/reset-password`,
       });
       if (error) throw error;
       setSent(true);
@@ -43,7 +43,7 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-background dark:to-muted p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="text-center">
           <div className="mx-auto w-12 h-12 bg-emerald-600 rounded-lg flex items-center justify-center text-white font-bold text-xl mb-4">
@@ -57,8 +57,8 @@ export default function ForgotPasswordPage() {
         <CardContent>
           {sent ? (
             <div className="text-center space-y-4">
-              <div className="mx-auto w-12 h-12 bg-emerald-100 rounded-full flex items-center justify-center">
-                <Mail className="h-6 w-6 text-emerald-600" />
+              <div className="mx-auto w-12 h-12 bg-emerald-100 dark:bg-emerald-950 rounded-full flex items-center justify-center">
+                <Mail className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
               </div>
               <p className="text-sm text-muted-foreground">
                 Email đặt lại mật khẩu đã được gửi đến <strong>{email}</strong>.

@@ -2,12 +2,41 @@
  * @project AncestorTree
  * @file src/lib/supabase-data-documents.ts
  * @description Supabase data functions for clan documents (Kho tài liệu)
- * @version 1.0.0
- * @updated 2026-02-27
+ * @version 2.0.0
+ * @updated 2026-12-29
+ * @security SEC-CRIT-01: enforces 50MB max upload size
+ * @security SEC-CRIT-02: enforces MIME type allowlist
+ * @security Stores web documents in private `documents` bucket
  */
 
 import { supabase } from './supabase';
+import { DOCUMENT_BUCKET, DOCUMENT_PREFIX, privateDocumentPath } from './document-storage';
 import type { ClanDocument, DocumentCategory, CreateClanDocumentInput, UpdateClanDocumentInput } from '@/types';
+
+/** SEC-CRIT-01: Maximum document upload size (50 MB) */
+export const MAX_DOCUMENT_SIZE = 50 * 1024 * 1024;
+
+/** SEC-CRIT-02: Allowlist of permitted MIME types matching upload form accept= */
+export const ALLOWED_DOCUMENT_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'video/mp4',
+  'video/webm',
+]);
+
+export function validateDocumentFile(file: { size: number; type: string }): void {
+  if (file.size > MAX_DOCUMENT_SIZE) {
+    throw new Error(`Kích thước file vượt quá giới hạn tối đa (${MAX_DOCUMENT_SIZE / 1024 / 1024} MB)`);
+  }
+  if (!ALLOWED_DOCUMENT_MIME_TYPES.has(file.type)) {
+    throw new Error(`Định dạng file '${file.type || 'không xác định'}' không được hỗ trợ`);
+  }
+}
 
 export async function getDocuments(category?: DocumentCategory, search?: string): Promise<ClanDocument[]> {
   let query = supabase
@@ -20,7 +49,8 @@ export async function getDocuments(category?: DocumentCategory, search?: string)
   }
 
   if (search) {
-    query = query.ilike('title', `%${search}%`);
+    const escaped = search.replace(/[%_\\]/g, '\\$&');
+    query = query.ilike('title', `%${escaped}%`);
   }
 
   const { data, error } = await query;
@@ -86,6 +116,8 @@ export async function deleteDocument(id: string): Promise<void> {
 }
 
 export async function uploadDocumentFile(file: File, path: string): Promise<string> {
+  validateDocumentFile(file);
+
   const isDesktop = typeof window !== 'undefined' &&
     process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
 
@@ -97,17 +129,19 @@ export async function uploadDocumentFile(file: File, path: string): Promise<stri
     return `/api/media/documents/${path}`;
   }
 
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) {
+    throw new Error('Cần đăng nhập để tải tài liệu.');
+  }
+
+  const safeName = path.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = `${user.id}/${crypto.randomUUID()}-${safeName}`;
   const { error } = await supabase.storage
-    .from('media')
-    .upload(`documents/${path}`, file, { upsert: true });
+    .from(DOCUMENT_BUCKET)
+    .upload(storagePath, file, { upsert: false, contentType: file.type });
 
   if (error) throw error;
-
-  const { data: urlData } = supabase.storage
-    .from('media')
-    .getPublicUrl(`documents/${path}`);
-
-  return urlData.publicUrl;
+  return DOCUMENT_PREFIX + storagePath;
 }
 
 export async function deleteDocumentFile(fileUrl: string): Promise<void> {
@@ -120,9 +154,13 @@ export async function deleteDocumentFile(fileUrl: string): Promise<void> {
     return;
   }
 
-  // SEC-WARN-02: Use indexOf to handle URLs that contain multiple '/media/' segments.
-  // e.g. https://x.co/storage/v1/object/public/media/documents/media/file.pdf
-  // → correct path: 'documents/media/file.pdf' (not 'file.pdf')
+  const privatePath = privateDocumentPath(fileUrl);
+  if (privatePath) {
+    await supabase.storage.from(DOCUMENT_BUCKET).remove([privatePath]);
+    return;
+  }
+
+  // Fallback cleanup for legacy public URLs awaiting migration
   const markerIdx = fileUrl.indexOf('/storage/v1/object/public/media/');
   if (markerIdx !== -1) {
     const storagePath = fileUrl.slice(markerIdx + '/storage/v1/object/public/media/'.length);
@@ -131,7 +169,6 @@ export async function deleteDocumentFile(fileUrl: string): Promise<void> {
     }
     return;
   }
-  // Fallback: try splitting on last '/media/' occurrence
   const lastMediaIdx = fileUrl.lastIndexOf('/media/');
   if (lastMediaIdx !== -1) {
     const storagePath = fileUrl.slice(lastMediaIdx + '/media/'.length);

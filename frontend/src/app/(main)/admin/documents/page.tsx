@@ -25,9 +25,10 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { Plus, Pencil, Trash2, Archive, Upload } from 'lucide-react';
+import { Plus, Pencil, Trash2, Archive, Upload, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/components/auth/auth-provider';
+import { documentFileUrl } from '@/lib/document-storage';
 import Link from 'next/link';
 import type { ClanDocument, DocumentCategory, CreateClanDocumentInput, Person } from '@/types';
 import { DOCUMENT_CATEGORY_LABELS } from '@/types';
@@ -319,13 +320,13 @@ export default function AdminDocumentsPage() {
                           {DOCUMENT_CATEGORY_LABELS[doc.category]}
                         </Badge>
                         {doc.privacy_level === 0 && (
-                          <Badge className="mr-1 text-xs bg-green-100 text-green-800">Công khai</Badge>
+                          <Badge className="mr-1 text-xs bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-200">Công khai</Badge>
                         )}
                         {doc.privacy_level === 1 && (
-                          <Badge className="mr-1 text-xs bg-blue-100 text-blue-800">Thành viên</Badge>
+                          <Badge className="mr-1 text-xs bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200">Thành viên</Badge>
                         )}
                         {doc.privacy_level === 2 && (
-                          <Badge className="mr-1 text-xs bg-red-100 text-red-800">Nội bộ</Badge>
+                          <Badge className="mr-1 text-xs bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200">Nội bộ</Badge>
                         )}
                         {person && <span>{person.display_name} · </span>}
                         {formatFileSize(doc.file_size)}
@@ -334,6 +335,16 @@ export default function AdminDocumentsPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <Button variant="ghost" size="icon" asChild>
+                      <a
+                        href={documentFileUrl(doc.id, doc.file_url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Xem / Tải tài liệu"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                      </a>
+                    </Button>
                     <Button
                       variant="ghost" size="icon"
                       onClick={() => { setEditingItem(doc); setDialogOpen(true); }}

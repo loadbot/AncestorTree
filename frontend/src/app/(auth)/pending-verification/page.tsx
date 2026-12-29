@@ -24,11 +24,11 @@ export default function PendingVerificationPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-background dark:to-muted p-4">
       <Card className="w-full max-w-md text-center">
         <CardHeader>
-          <div className="mx-auto w-16 h-16 bg-amber-100 rounded-full flex items-center justify-center mb-4">
-            <ShieldCheck className="h-8 w-8 text-amber-600" />
+          <div className="mx-auto w-16 h-16 bg-amber-100 dark:bg-amber-950 rounded-full flex items-center justify-center mb-4">
+            <ShieldCheck className="h-8 w-8 text-amber-600 dark:text-amber-400" />
           </div>
           <CardTitle className="text-xl">Chờ xác nhận tài khoản</CardTitle>
           <CardDescription className="text-base">

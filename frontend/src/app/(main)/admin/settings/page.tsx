@@ -562,7 +562,30 @@ export default function AdminSettingsPage() {
                 <p className="text-xs text-muted-foreground mt-0.5">
                   Không cần mật khẩu — hệ thống gửi mã 6 chữ số đến email. Phù hợp cho thành viên cao tuổi, không rành công nghệ.
                 </p>
-                <p className="text-xs text-emerald-600 mt-1">Miễn phí • Supabase Magic Link</p>
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-1">Miễn phí • Supabase Magic Link</p>
+              </div>
+            </label>
+
+            {/* Google OAuth */}
+            <label className="flex items-start gap-3 p-3 rounded-lg border cursor-pointer hover:bg-muted/30 transition-colors">
+              <input
+                type="checkbox"
+                checked={loginMethods.includes('google')}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setLoginMethods((prev) => (prev.includes('google') ? prev : [...prev, 'google']));
+                  } else {
+                    setLoginMethods((prev) => prev.filter((m) => m !== 'google'));
+                  }
+                }}
+                className="mt-0.5"
+              />
+              <div className="flex-1">
+                <p className="font-medium text-sm">Đăng nhập bằng Google</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Cho phép thành viên đăng nhập nhanh bằng tài khoản Google. Cần bật thêm provider Google trong Supabase Dashboard → Authentication → Providers.
+                </p>
+                <p className="text-xs text-blue-600 dark:text-blue-400 mt-1">Tài khoản mới vẫn cần quản trị viên duyệt trước khi xem dữ liệu</p>
               </div>
             </label>
           </div>

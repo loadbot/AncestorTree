@@ -22,7 +22,9 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import Link from 'next/link';
 import { toast } from 'sonner';
+import { useAuth } from '@/components/auth/auth-provider';
 import { useBackupSchedule, type BackupInterval } from '@/hooks/use-backup-schedule';
 
 type IncludeMedia = 'skip' | 'reference' | 'inline';
@@ -53,6 +55,7 @@ const TABLE_NAMES: Record<string, string> = {
 const isDesktop = process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
 
 export default function BackupPage() {
+  const { isAdmin } = useAuth();
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
@@ -72,13 +75,14 @@ export default function BackupPage() {
 
   // ── Auto-download when backup is due ──────────────────────────────────
   useEffect(() => {
+    if (!isDesktop && !isAdmin) return;
     if (isDue && schedule.autoDownload && !autoBackupTriggered.current) {
       autoBackupTriggered.current = true;
       toast.info('Đã đến lịch sao lưu tự động, đang tải xuống…');
       handleExport(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDue, schedule.autoDownload]);
+  }, [isDue, schedule.autoDownload, isAdmin]);
 
   // ── Export handler ─────────────────────────────────────────────────────
   async function handleExport(isAuto = false) {
@@ -139,6 +143,21 @@ export default function BackupPage() {
       hour: '2-digit', minute: '2-digit',
     });
   };
+
+  if (!isDesktop && !isAdmin) {
+    return (
+      <div className="container max-w-2xl py-8">
+        <div className="rounded-xl border p-8 text-center space-y-4">
+          <p className="text-muted-foreground">
+            Chỉ quản trị viên mới có quyền sao lưu và khôi phục dữ liệu hệ thống.
+          </p>
+          <Button asChild>
+            <Link href="/">Về trang chủ</Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="container max-w-2xl py-8 space-y-6">

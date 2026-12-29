@@ -20,6 +20,7 @@ import { ArrowLeft, Search, X, Users } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
+import { useAuth } from '@/components/auth/auth-provider';
 import type { PersonFormData } from '@/lib/validations/person';
 import type { Person } from '@/types';
 
@@ -131,6 +132,8 @@ function PersonCombobox({ label, selected, onSelect, excludeId }: PersonCombobox
 
 export default function NewPersonPage() {
   const router = useRouter();
+  const { profile } = useAuth();
+  const isScopedEditor = profile?.role === 'editor' && !!profile.edit_root_person_id;
   const createMutation = useCreatePerson();
   const addToParentMutation = useAddPersonToParentFamily();
 
@@ -177,6 +180,22 @@ export default function NewPersonPage() {
         </Button>
         <h1 className="text-2xl font-bold">Thêm thành viên mới</h1>
       </div>
+
+      {isScopedEditor && (
+        <Card className="border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40">
+          <CardContent className="py-4 text-sm text-amber-900 dark:text-amber-200 space-y-2">
+            <p>
+              Tài khoản của bạn được phân quyền <strong>biên tập theo nhánh</strong>.
+              Để thêm con trong phạm vi được giao, vui lòng mở trang hồ sơ của cha/mẹ thuộc nhánh và chọn <strong>Thêm con</strong>.
+            </p>
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/people/${profile.edit_root_person_id}`}>
+                Mở người gốc của nhánh
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Parent selection */}
       <Card>

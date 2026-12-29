@@ -4,14 +4,19 @@
  * @description Unified restore API — imports a ZIP backup file into the database.
  *              Works in both Desktop (SQLite) and Web (Supabase service-role) modes.
  *              DESTRUCTIVE: clears all table data before restoring from manifest.
- * @version 1.0.0
- * @updated 2026-02-28
+ * @version 2.0.0
+ * @updated 2026-12-29
  * @security SEC-CRIT-03: column names whitelisted per table (prevents SQL injection)
  * @security SEC-WARN-04: ZIP file size limited to 500 MB
+ * @security Web mode requires same-origin + active MFA-verified admin session
+ * @security Desktop inline media extraction guarded against Zip Slip via resolveSafePath
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import AdmZip from 'adm-zip';
+import { privateDocumentPath } from '@/lib/document-storage';
+import { resolveSafePath } from '@/lib/path-safety';
+import { secureRequestAdmin } from '@/lib/server-session';
 
 /** 500 MB max import file */
 const MAX_IMPORT_SIZE = 500 * 1024 * 1024;
@@ -88,12 +93,34 @@ const TABLE_COLUMNS: Record<string, Set<string>> = {
   ]),
   clan_documents: new Set([
     'id', 'title', 'description', 'file_url', 'file_type', 'file_size',
-    'category', 'tags', 'person_id', 'uploaded_by', 'created_at', 'updated_at',
+    'category', 'tags', 'person_id', 'uploaded_by', 'privacy_level',
+    'created_at', 'updated_at',
   ]),
 };
 
 export async function POST(request: NextRequest) {
   try {
+    const isDesktop =
+      process.env.DESKTOP_MODE === 'true' ||
+      process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
+
+    // ── Web mode auth guard (before parsing upload or acquiring service role) ──
+    if (!isDesktop) {
+      if (request.headers.get('origin') !== request.nextUrl.origin) {
+        return NextResponse.json(
+          { error: 'Nguồn yêu cầu không hợp lệ.' },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+      const admin = await secureRequestAdmin(request);
+      if (!admin) {
+        return NextResponse.json(
+          { error: 'Chỉ quản trị viên đã xác thực mới được khôi phục dữ liệu.' },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
+    }
+
     const formData = await request.formData();
     const file = formData.get('file') as File | null;
     if (!file) {
@@ -120,17 +147,51 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const manifest = JSON.parse(manifestEntry.getData().toString('utf-8'));
-    if (!manifest.version || !manifest.tables) {
+    const manifest = JSON.parse(manifestEntry.getData().toString('utf-8')) as {
+      version?: unknown;
+      include_media?: unknown;
+      tables?: unknown;
+    };
+    if (
+      typeof manifest.version !== 'string' ||
+      typeof manifest.tables !== 'object' ||
+      manifest.tables === null ||
+      Array.isArray(manifest.tables)
+    ) {
       return NextResponse.json(
         { error: 'Định dạng manifest không hợp lệ' },
         { status: 400 }
       );
     }
 
-    const isDesktop =
-      process.env.DESKTOP_MODE === 'true' ||
-      process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
+    const manifestTables = manifest.tables as Record<string, unknown>;
+
+    // Preflight table structure before any destructive DELETE
+    for (const table of IMPORT_TABLES) {
+      const value = manifestTables[table];
+      if (value !== undefined && !Array.isArray(value)) {
+        return NextResponse.json(
+          { error: `Dữ liệu bảng ${table} không hợp lệ` },
+          { status: 400 }
+        );
+      }
+    }
+
+    // Reject legacy public document URLs in web mode BEFORE acquiring service role or deleting data
+    if (!isDesktop) {
+      const docRows = (manifestTables.clan_documents as Record<string, unknown>[] | undefined) ?? [];
+      for (const row of docRows) {
+        if (!row || typeof row !== 'object' || !privateDocumentPath(String(row.file_url ?? ''))) {
+          return NextResponse.json(
+            {
+              error:
+                'Bản sao lưu chứa URL tài liệu công khai cũ. Vui lòng chuyển đổi sang kho riêng tư và tạo bản sao lưu mới.',
+            },
+            { status: 400, headers: { 'Cache-Control': 'no-store' } }
+          );
+        }
+      }
+    }
 
     let totalInserted = 0;
     const errors: string[] = [];
@@ -150,7 +211,7 @@ export async function POST(request: NextRequest) {
 
       // Insert rows
       for (const table of IMPORT_TABLES) {
-        const rows = manifest.tables[table] as Record<string, unknown>[] | undefined;
+        const rows = manifestTables[table] as Record<string, unknown>[] | undefined;
         if (!rows || rows.length === 0) continue;
         const allowed = TABLE_COLUMNS[table];
         for (const row of rows) {
@@ -170,7 +231,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // Restore inline media files
+      // Restore inline media files (Zip Slip guarded via resolveSafePath)
       let mediaRestored = 0;
       if (manifest.include_media === 'inline') {
         const path = await import('path');
@@ -182,7 +243,12 @@ export async function POST(request: NextRequest) {
         );
         for (const entry of zip.getEntries()) {
           if (entry.entryName.startsWith('media/') && !entry.isDirectory) {
-            const destPath = path.join(mediaRoot, entry.entryName.slice('media/'.length));
+            const relPath = entry.entryName.slice('media/'.length);
+            const destPath = resolveSafePath(mediaRoot, relPath);
+            if (!destPath || destPath === path.resolve(mediaRoot)) {
+              errors.push(`media: đường dẫn không an toàn bị từ chối (${entry.entryName})`);
+              continue;
+            }
             const destDir = path.dirname(destPath);
             if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
             fs.writeFileSync(destPath, entry.getData());
@@ -197,7 +263,7 @@ export async function POST(request: NextRequest) {
         ok: true,
         mode: 'desktop',
         tables: Object.fromEntries(
-          IMPORT_TABLES.map(t => [t, (manifest.tables[t] as unknown[] | undefined)?.length ?? 0])
+          IMPORT_TABLES.map(t => [t, (manifestTables[t] as unknown[] | undefined)?.length ?? 0])
         ),
         total_inserted: totalInserted,
         media_restored: mediaRestored,
@@ -220,11 +286,10 @@ export async function POST(request: NextRequest) {
 
       // Insert rows using allowlist
       for (const table of IMPORT_TABLES) {
-        const rows = manifest.tables[table] as Record<string, unknown>[] | undefined;
+        const rows = manifestTables[table] as Record<string, unknown>[] | undefined;
         if (!rows || rows.length === 0) continue;
         const allowed = TABLE_COLUMNS[table];
 
-        // Filter each row to whitelisted columns only
         const sanitized = rows.map(row =>
           Object.fromEntries(
             Object.entries(row).filter(([k]) => allowed?.has(k))
@@ -233,7 +298,6 @@ export async function POST(request: NextRequest) {
 
         if (sanitized.length === 0) continue;
 
-        // Upsert in batches of 500 to avoid payload limits
         const BATCH = 500;
         for (let i = 0; i < sanitized.length; i += BATCH) {
           const batch = sanitized.slice(i, i + BATCH);
@@ -246,20 +310,23 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      return NextResponse.json({
-        ok: true,
-        mode: 'web',
-        tables: Object.fromEntries(
-          IMPORT_TABLES.map(t => [t, (manifest.tables[t] as unknown[] | undefined)?.length ?? 0])
-        ),
-        total_inserted: totalInserted,
-        errors: errors.length > 0 ? errors : undefined,
-      });
+      return NextResponse.json(
+        {
+          ok: true,
+          mode: 'web',
+          tables: Object.fromEntries(
+            IMPORT_TABLES.map(t => [t, (manifestTables[t] as unknown[] | undefined)?.length ?? 0])
+          ),
+          total_inserted: totalInserted,
+          errors: errors.length > 0 ? errors : undefined,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
     }
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Khôi phục thất bại' },
-      { status: 500 }
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

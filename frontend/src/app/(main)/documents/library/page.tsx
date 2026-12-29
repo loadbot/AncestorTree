@@ -21,6 +21,7 @@ import { Archive, Search, Image, FileText, Map, Video, PenLine, File, ArrowLeft,
 import type { DocumentCategory, ClanDocument } from '@/types';
 import { DOCUMENT_CATEGORY_LABELS } from '@/types';
 import { useAuth } from '@/components/auth/auth-provider';
+import { documentFileUrl } from '@/lib/document-storage';
 
 const ALL_CATEGORIES: DocumentCategory[] = ['anh_lich_su', 'giay_to', 'ban_do', 'video', 'bai_viet', 'khac'];
 
@@ -153,22 +154,23 @@ export default function DocumentLibraryPage() {
 function DocumentCard({ doc, personName }: { doc: ClanDocument; personName?: string }) {
   const Icon = CATEGORY_ICONS[doc.category] || File;
   const isImage = isImageUrl(doc.file_url, doc.file_type);
+  const accessUrl = documentFileUrl(doc.id, doc.file_url);
 
   return (
     <Card className="overflow-hidden hover:shadow-md transition-shadow">
       {/* Thumbnail / Icon area */}
       {isImage ? (
-        <div className="h-40 bg-gray-100 overflow-hidden">
+        <div className="h-40 bg-muted overflow-hidden">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={doc.file_url}
+            src={accessUrl}
             alt={doc.title}
             className="w-full h-full object-cover"
           />
         </div>
       ) : (
-        <div className="h-28 bg-gray-50 flex items-center justify-center">
-          <Icon className="h-10 w-10 text-gray-300" />
+        <div className="h-28 bg-muted/60 flex items-center justify-center">
+          <Icon className="h-10 w-10 text-muted-foreground/50" />
         </div>
       )}
 
@@ -180,13 +182,13 @@ function DocumentCard({ doc, personName }: { doc: ClanDocument; personName?: str
               {DOCUMENT_CATEGORY_LABELS[doc.category]}
             </Badge>
             {doc.privacy_level === 0 && (
-              <Badge className="text-xs bg-green-100 text-green-800">Công khai</Badge>
+              <Badge className="text-xs bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-200">Công khai</Badge>
             )}
             {doc.privacy_level === 1 && (
-              <Badge className="text-xs bg-blue-100 text-blue-800">Thành viên</Badge>
+              <Badge className="text-xs bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200">Thành viên</Badge>
             )}
             {doc.privacy_level === 2 && (
-              <Badge className="text-xs bg-red-100 text-red-800">Nội bộ</Badge>
+              <Badge className="text-xs bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200">Nội bộ</Badge>
             )}
           </div>
         </div>
@@ -201,10 +203,10 @@ function DocumentCard({ doc, personName }: { doc: ClanDocument; personName?: str
             {doc.file_size ? <span>{formatFileSize(doc.file_size)}</span> : null}
           </div>
           <a
-            href={doc.file_url}
+            href={accessUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1 text-emerald-600 hover:text-emerald-700"
+            className="flex items-center gap-1 text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
           >
             {isImage ? <ExternalLink className="h-3 w-3" /> : <Download className="h-3 w-3" />}
             {isImage ? 'Xem' : 'Tải'}
