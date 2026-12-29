@@ -599,12 +599,8 @@ BEGIN
       USING ((SELECT public.is_active_admin()));
   END IF;
 
-  IF to_regclass('public.keep_alive_logs') IS NOT NULL THEN
-    DROP POLICY IF EXISTS "Allow public inserts" ON public.keep_alive_logs;
-    ALTER TABLE public.keep_alive_logs ENABLE ROW LEVEL SECURITY;
-    REVOKE ALL ON public.keep_alive_logs FROM PUBLIC, anon, authenticated;
-    GRANT ALL ON public.keep_alive_logs TO service_role;
-  END IF;
+  -- Note: public.keep_alive_logs is intentionally left untouched so external
+  -- keep-alive pings (anon INSERT) continue working without pausing Supabase.
 END;
 $extra_live_tables$;
 

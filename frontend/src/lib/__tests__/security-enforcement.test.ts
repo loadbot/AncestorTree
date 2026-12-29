@@ -196,11 +196,12 @@ describe('migration 21 live-DB RLS hardening', () => {
       'children_editor_write',
       'Authenticated users can view documents',
       'contributions_viewer_select',
-      'Allow public inserts',
     ];
     for (const policy of requiredDrops) {
       expect(sql).toContain(`DROP POLICY IF EXISTS "${policy}"`);
     }
+    expect(sql).not.toContain('DROP POLICY IF EXISTS "Allow public inserts"');
+    expect(sql).not.toContain('REVOKE ALL ON public.keep_alive_logs');
   });
 
   it('adds privileged column protection trigger on public.profiles', () => {
@@ -210,10 +211,9 @@ describe('migration 21 live-DB RLS hardening', () => {
     expect(sql).toContain('REVOKE INSERT ON public.profiles FROM anon, authenticated;');
   });
 
-  it('conditionally locks down extra live-DB tables and excludes game tables', () => {
+  it('conditionally locks down deletion audit/queue tables and excludes game tables', () => {
     expect(sql).toContain("to_regclass('public.user_deletion_queue') IS NOT NULL");
     expect(sql).toContain("to_regclass('public.user_deletion_audit') IS NOT NULL");
-    expect(sql).toContain("to_regclass('public.keep_alive_logs') IS NOT NULL");
     expect(sql).not.toContain('game_');
   });
 });
