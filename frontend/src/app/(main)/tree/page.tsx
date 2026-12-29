@@ -1,9 +1,9 @@
 /**
  * @project AncestorTree
  * @file src/app/(main)/tree/page.tsx
- * @description Family tree visualization page with GEDCOM export + elderly mode
- * @version 2.1.0
- * @updated 2026-03-09
+ * @description Family tree visualization page with prominent SVG/PNG & GEDCOM export + elderly mode
+ * @version 2.2.0
+ * @updated 2026-12-29
  */
 
 'use client';
@@ -13,15 +13,24 @@ import dynamic from 'next/dynamic';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useTreeData } from '@/hooks/use-families';
 import { useElderly } from '@/contexts/elderly-context';
 import { useAuth } from '@/components/auth/auth-provider';
 import { generateGedcom, downloadGedcom } from '@/lib/gedcom-export';
 import { ElderlyTreeView } from '@/components/tree/elderly-tree-view';
-import { GitBranchPlus, Download, Loader2, List } from 'lucide-react';
+import type { TreeImageExportActions } from '@/components/tree/family-tree';
+import { GitBranchPlus, Download, Loader2, List, ImageDown, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 
-const FamilyTree = dynamic(
+const FamilyTree = dynamic<{
+  onExportActionsChange?: (actions: TreeImageExportActions | null) => void;
+}>(
   () => import('@/components/tree/family-tree').then(m => ({ default: m.FamilyTree })),
   {
     ssr: false,
@@ -34,6 +43,7 @@ export default function TreePage() {
   const { elderlyMode } = useElderly();
   const { isAdmin, isEditor } = useAuth();
   const [isExporting, setIsExporting] = useState(false);
+  const [imageExportActions, setImageExportActions] = useState<TreeImageExportActions | null>(null);
   const canExport = isAdmin || isEditor;
 
   const handleExport = () => {
@@ -55,7 +65,7 @@ export default function TreePage() {
 
   return (
     <div className="container mx-auto p-4 space-y-6">
-      <div className="flex items-start justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             {elderlyMode ? <List className="h-6 w-6" /> : <GitBranchPlus className="h-6 w-6" />}
@@ -67,20 +77,51 @@ export default function TreePage() {
               : 'Sơ đồ phả hệ trực quan - Click vào từng thành viên để xem chi tiết'}
           </p>
         </div>
-        {canExport && !elderlyMode && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExport}
-            disabled={isExporting || !treeData}
-          >
-            {isExporting ? (
-              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-            ) : (
-              <Download className="h-4 w-4 mr-2" />
+        {!elderlyMode && (
+          <div className="flex flex-wrap items-center gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={!imageExportActions?.ready || imageExportActions.isExportingImage}
+                  title="Xuất ảnh sơ đồ cây (SVG vector hoặc PNG độ phân giải cao)"
+                >
+                  {imageExportActions?.isExportingImage ? (
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  ) : (
+                    <ImageDown className="h-4 w-4 mr-2" />
+                  )}
+                  Xuất ảnh (SVG/PNG)
+                  <ChevronDown className="h-3.5 w-3.5 ml-1.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => imageExportActions?.exportSvg()}>
+                  Ảnh vector SVG (in khổ lớn, không giới hạn)
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void imageExportActions?.exportPng()}>
+                  Ảnh PNG (độ phân giải cao)
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {canExport && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExport}
+                disabled={isExporting || !treeData}
+              >
+                {isExporting ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4 mr-2" />
+                )}
+                Xuất GEDCOM
+              </Button>
             )}
-            Xuất GEDCOM
-          </Button>
+          </div>
         )}
       </div>
 
@@ -100,12 +141,12 @@ export default function TreePage() {
                 • † = Đã mất
               </span>
               <span className="block text-xs mt-1">
-                Trên mobile: kéo để di chuyển, dùng nút +/- để zoom
+                Trên mobile: kéo 1 ngón để di chuyển, chụm 2 ngón hoặc dùng nút +/- để thu phóng
               </span>
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <FamilyTree />
+            <FamilyTree onExportActionsChange={setImageExportActions} />
           </CardContent>
         </Card>
       )}
