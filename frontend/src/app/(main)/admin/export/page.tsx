@@ -17,7 +17,7 @@ import { useTreeData } from '@/hooks/use-families';
 import { generateGedcom, validateGedcom, downloadGedcom } from '@/lib/gedcom-export';
 import { generateCsv, downloadCsv } from '@/lib/csv-export';
 import { generateMarkdown, downloadMarkdown } from '@/lib/markdown-export';
-import { Download, FileText, Loader2, CheckCircle, AlertCircle, Users, GitBranchPlus, Table, FileCode } from 'lucide-react';
+import { Download, FileText, Loader2, CheckCircle, AlertCircle, Users, GitBranchPlus, Table, FileCode, ImageDown, ArrowRight } from 'lucide-react';
 import { toast } from 'sonner';
 import Link from 'next/link';
 
@@ -78,6 +78,31 @@ export default function AdminExportPage() {
         <h1 className="text-2xl font-bold">Xuất dữ liệu</h1>
         <p className="text-muted-foreground">Xuất gia phả ra nhiều định dạng để chia sẻ hoặc sao lưu</p>
       </div>
+
+      {/* Tree SVG / PNG Image Export */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ImageDown className="h-5 w-5" />
+            Ảnh sơ đồ Cây Gia Phả (SVG / PNG)
+          </CardTitle>
+          <CardDescription>
+            Xuất trực tiếp sơ đồ cây gia phả dạng vector SVG (in khổ lớn, không giới hạn số thành viên) hoặc ảnh PNG độ phân giải cao.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="rounded-md border p-3 text-sm space-y-1">
+            <p><strong>SVG (Vector):</strong> Sắc nét tuyệt đối ở mọi kích thước, phù hợp in bạt/khổ lớn treo nhà thờ họ (không giới hạn 100 thành viên).</p>
+            <p><strong>PNG (Ảnh):</strong> Độ phân giải cao, dễ gửi qua Zalo/Facebook hoặc chèn vào tài liệu.</p>
+          </div>
+          <Button asChild>
+            <Link href="/tree">
+              Mở Cây Gia Phả để xuất SVG / PNG
+              <ArrowRight className="h-4 w-4 ml-2" />
+            </Link>
+          </Button>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

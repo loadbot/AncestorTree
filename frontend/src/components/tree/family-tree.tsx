@@ -399,7 +399,18 @@ const Minimap = memo(function Minimap({
 // Main Family Tree Component
 // ═══════════════════════════════════════════════════════════════════════════
 
-export function FamilyTree() {
+export interface TreeImageExportActions {
+  exportSvg: () => void;
+  exportPng: () => Promise<void>;
+  isExportingImage: boolean;
+  ready: boolean;
+}
+
+export function FamilyTree({
+  onExportActionsChange,
+}: {
+  onExportActionsChange?: (actions: TreeImageExportActions | null) => void;
+} = {}) {
   const { data, isLoading, error } = useTreeData();
 
   const [scale, setScale] = useState(() =>
@@ -824,6 +835,21 @@ export function FamilyTree() {
     }
   }, [layout, clanSettings]);
 
+  useEffect(() => {
+    if (!onExportActionsChange) return;
+    onExportActionsChange({
+      exportSvg: handleExportSvg,
+      exportPng: handleExportPng,
+      isExportingImage,
+      ready: Boolean(layout),
+    });
+  }, [onExportActionsChange, handleExportSvg, handleExportPng, isExportingImage, layout]);
+
+  useEffect(() => {
+    if (!onExportActionsChange) return;
+    return () => onExportActionsChange(null);
+  }, [onExportActionsChange]);
+
   // Zoom / pan handlers
   const handleZoomIn = () => setScale((s) => Math.min(2.5, Number((s + 0.1).toFixed(2))));
   const handleZoomOut = () => setScale((s) => Math.max(0.25, Number((s - 0.1).toFixed(2))));
@@ -1129,17 +1155,18 @@ export function FamilyTree() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               disabled={isExportingImage || !layout}
               title="Xuất ảnh sơ đồ cây (SVG vector hoặc PNG độ phân giải cao)"
             >
               {isExportingImage ? (
-                <Loader2 className="h-4 w-4 sm:mr-2 animate-spin" />
+                <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
               ) : (
-                <ImageDown className="h-4 w-4 sm:mr-2" />
+                <ImageDown className="h-4 w-4 mr-1.5" />
               )}
-              <span className="hidden sm:inline">Xuất ảnh</span>
+              <span>Xuất ảnh (SVG/PNG)</span>
+              <ChevronDown className="h-3.5 w-3.5 ml-1" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
