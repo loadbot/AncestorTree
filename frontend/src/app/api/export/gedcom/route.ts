@@ -9,7 +9,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { generateGedcom } from '@/lib/gedcom-export';
 import { secureRequestAdminOrEditor } from '@/lib/server-session';
+import { fetchAllRows } from '@/lib/supabase-pagination';
 import type { TreeData } from '@/lib/supabase-data';
+import type { Family, Person } from '@/types';
 
 export async function GET(request: NextRequest) {
   // Desktop mode: export handled client-side via generateGedcom()
@@ -28,20 +30,21 @@ export async function GET(request: NextRequest) {
 
   try {
     // Query under the caller's verified JWT so RLS remains authoritative.
-    const [peopleRes, familiesRes, childrenRes] = await Promise.all([
-      supabase.from('people').select('*'),
-      supabase.from('families').select('*'),
-      supabase.from('children').select('family_id, person_id, sort_order'),
+    const [people, families, children] = await Promise.all([
+      fetchAllRows<Person>(supabase, 'people', '*', { orderBy: 'id' }),
+      fetchAllRows<Family>(supabase, 'families', '*', { orderBy: 'id' }),
+      fetchAllRows<{ family_id: string; person_id: string; sort_order: number }>(
+        supabase,
+        'children',
+        'family_id, person_id, sort_order',
+        { orderBy: 'id' }
+      ),
     ]);
 
-    if (peopleRes.error) throw peopleRes.error;
-    if (familiesRes.error) throw familiesRes.error;
-    if (childrenRes.error) throw childrenRes.error;
-
     const treeData: TreeData = {
-      people: peopleRes.data || [],
-      families: familiesRes.data || [],
-      children: childrenRes.data || [],
+      people,
+      families,
+      children,
     };
 
     const content = generateGedcom(treeData);

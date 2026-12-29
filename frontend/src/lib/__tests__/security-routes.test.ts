@@ -57,6 +57,8 @@ import { POST as registrationsPost } from '@/app/api/registrations/route';
 import { GET as debugAuthGet } from '@/app/api/debug/auth/route';
 import { GET as authCallbackGet } from '@/app/auth/callback/route';
 import { GET as authConfirmGet } from '@/app/auth/confirm/route';
+import { GET as cronGet } from '@/app/api/cron/route';
+import { fetchAllRows } from '@/lib/supabase-pagination';
 
 const ORIGIN = 'https://app.invalid';
 const VALID_UUID = '11111111-1111-4111-8111-111111111111';
@@ -376,5 +378,91 @@ describe('GET /auth/confirm', () => {
     );
     expect(res.status).toBe(307);
     expect(res.headers.get('location')).toBe(`${ORIGIN}/login?error=magic_link`);
+  });
+});
+
+describe('POST /api/backup/restore dry-run', () => {
+  it('validates manifest and returns table counts without calling service role client', async () => {
+    mocks.secureRequestAdmin.mockResolvedValue({ user: { id: 'admin-1' }, client: {} });
+    const zip = new AdmZip();
+    zip.addFile(
+      'manifest.json',
+      Buffer.from(
+        JSON.stringify({
+          version: '2.0',
+          exported_at: '2026-12-29T00:00:00Z',
+          tables: {
+            people: [{ id: 'p-1', handle: 'P001', display_name: 'Cụ Tổ' }],
+            families: [{ id: 'f-1', handle: 'F001', father_id: 'p-1' }],
+            children: [],
+            clan_settings: [{ id: 's-1', clan_name: 'Họ Hồ', clan_full_name: 'Họ Hồ Việt Nam' }],
+          },
+        })
+      )
+    );
+    const body = new FormData();
+    body.set('dry_run', 'true');
+    body.set('file', new File([new Uint8Array(zip.toBuffer())], 'preview.zip'));
+
+    const res = await restorePost(
+      new NextRequest(`${ORIGIN}/api/backup/restore`, {
+        method: 'POST',
+        headers: { origin: ORIGIN },
+        body,
+      })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.dry_run).toBe(true);
+    expect(json.total_rows).toBe(3);
+    expect(json.tables.people).toBe(1);
+    expect(json.tables.clan_settings).toBe(1);
+    expect(mocks.createServiceRoleClient).not.toHaveBeenCalled();
+  });
+});
+
+describe('fetchAllRows pagination', () => {
+  it('fetches multiple pages past the 1,000-row PostgREST cap', async () => {
+    const dataset = Array.from({ length: 1250 }, (_, i) => ({ id: `id-${i}` }));
+    const rangeCalls: Array<[number, number]> = [];
+    const fakeClient = {
+      from: () => ({
+        select: () => ({
+          order: () => ({
+            range: async (from: number, to: number) => {
+              rangeCalls.push([from, to]);
+              return { data: dataset.slice(from, to + 1), error: null };
+            },
+          }),
+          range: async (from: number, to: number) => {
+            rangeCalls.push([from, to]);
+            return { data: dataset.slice(from, to + 1), error: null };
+          },
+        }),
+      }),
+    };
+
+    const rows = await fetchAllRows<{ id: string }>(fakeClient, 'people', 'id', { pageSize: 1000 });
+    expect(rows).toHaveLength(1250);
+    expect(rangeCalls).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
+  });
+});
+
+describe('GET /api/cron', () => {
+  it('rejects missing or invalid CRON_SECRET with 401', async () => {
+    vi.stubEnv('CRON_SECRET', 'super-secret-cron');
+    const missing = await cronGet(new Request(`${ORIGIN}/api/cron`));
+    expect(missing.status).toBe(401);
+
+    const wrong = await cronGet(
+      new Request(`${ORIGIN}/api/cron`, {
+        headers: { authorization: 'Bearer wrong-secret' },
+      })
+    );
+    expect(wrong.status).toBe(401);
   });
 });

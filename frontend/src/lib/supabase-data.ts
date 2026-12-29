@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { fetchAllRows } from './supabase-pagination';
 import type {
   Person, Family, Profile, Contribution, Event, Media,
   CreatePersonInput, UpdatePersonInput, CreateMediaInput, ContributionStatus, EventType,
@@ -21,14 +22,11 @@ export const CONTACT_FIELDS = ['phone', 'email', 'zalo', 'facebook', 'address'] 
 // ═══════════════════════════════════════════════════════════════════════════
 
 export async function getPeople(): Promise<Person[]> {
-  const { data, error } = await supabase
-    .from('people')
-    .select('*')
-    .order('generation', { ascending: true })
-    .order('display_name', { ascending: true });
-  
-  if (error) throw error;
-  return data || [];
+  const rows = await fetchAllRows<Person>(supabase, 'people', '*', { orderBy: 'id' });
+  return rows.sort((a, b) => {
+    if (a.generation !== b.generation) return a.generation - b.generation;
+    return a.display_name.localeCompare(b.display_name, 'vi');
+  });
 }
 
 export async function getPerson(id: string): Promise<Person | null> {
@@ -664,20 +662,21 @@ export interface TreeData {
 }
 
 export async function getTreeData(): Promise<TreeData> {
-  const [peopleRes, familiesRes, childrenRes] = await Promise.all([
-    supabase.from('people').select('*'),
-    supabase.from('families').select('*'),
-    supabase.from('children').select('family_id, person_id, sort_order'),
+  const [people, families, children] = await Promise.all([
+    fetchAllRows<Person>(supabase, 'people', '*', { orderBy: 'id' }),
+    fetchAllRows<Family>(supabase, 'families', '*', { orderBy: 'id' }),
+    fetchAllRows<{ family_id: string; person_id: string; sort_order: number }>(
+      supabase,
+      'children',
+      'family_id, person_id, sort_order',
+      { orderBy: 'id' }
+    ),
   ]);
-  
-  if (peopleRes.error) throw peopleRes.error;
-  if (familiesRes.error) throw familiesRes.error;
-  if (childrenRes.error) throw childrenRes.error;
-  
+
   return {
-    people: peopleRes.data || [],
-    families: familiesRes.data || [],
-    children: childrenRes.data || [],
+    people,
+    families,
+    children,
   };
 }
 

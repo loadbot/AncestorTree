@@ -12,92 +12,20 @@
  * @updated 2026-02-28
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import {
+  BACKUP_TABLES,
+  TABLE_COLUMNS,
+  validateBackupManifest,
+} from '@/lib/backup-schema';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ▌ Constants mirrored from route files (keep in sync)
+// ▌ Constants (imported from single source of truth @/lib/backup-schema)
 // ─────────────────────────────────────────────────────────────────────────────
 
 const MAX_IMPORT_SIZE = 500 * 1024 * 1024; // 500 MB
-
-/** Insertion order (FK-safe) — mirrors IMPORT_TABLES in restore/route.ts */
-const IMPORT_TABLES = [
-  'people', 'families', 'children',
-  'contributions', 'events', 'media',
-  'achievements', 'fund_transactions', 'scholarships', 'clan_articles',
-  'cau_duong_pools', 'cau_duong_assignments',
-  'clan_documents',
-] as const;
-
-/** Export tables — must equal IMPORT_TABLES set (backup/route.ts) */
-const EXPORT_TABLES = [...IMPORT_TABLES] as const;
-
-/**
- * Full column allowlist mirrored from backup/restore/route.ts.
- * Changes here MUST be reflected in the route (and vice versa).
- */
-const TABLE_COLUMNS: Record<string, Set<string>> = {
-  people: new Set([
-    'id', 'handle', 'display_name', 'first_name', 'middle_name', 'surname',
-    'pen_name', 'taboo_name', 'gender', 'generation', 'chi',
-    'birth_date', 'birth_year', 'birth_place',
-    'death_date', 'death_year', 'death_place', 'death_lunar',
-    'is_living', 'is_patrilineal',
-    'phone', 'email', 'zalo', 'facebook', 'address', 'hometown',
-    'occupation', 'biography', 'notes', 'avatar_url', 'privacy_level',
-    'created_at', 'updated_at',
-  ]),
-  families: new Set([
-    'id', 'handle', 'father_id', 'mother_id',
-    'marriage_date', 'marriage_place', 'divorce_date', 'notes', 'sort_order',
-    'created_at', 'updated_at',
-  ]),
-  children: new Set([
-    'id', 'family_id', 'person_id', 'sort_order', 'created_at',
-  ]),
-  contributions: new Set([
-    'id', 'author_id', 'target_person', 'change_type', 'changes',
-    'reason', 'status', 'reviewed_by', 'reviewed_at', 'review_notes', 'created_at',
-  ]),
-  events: new Set([
-    'id', 'title', 'description', 'event_date', 'event_lunar',
-    'event_type', 'person_id', 'location', 'recurring', 'created_at',
-  ]),
-  media: new Set([
-    'id', 'person_id', 'type', 'url', 'caption', 'is_primary', 'sort_order', 'created_at',
-  ]),
-  achievements: new Set([
-    'id', 'person_id', 'title', 'category', 'description',
-    'year', 'awarded_by', 'is_featured', 'created_at', 'updated_at',
-  ]),
-  fund_transactions: new Set([
-    'id', 'type', 'category', 'amount', 'donor_name', 'donor_person_id',
-    'recipient_id', 'description', 'transaction_date', 'academic_year',
-    'created_by', 'created_at',
-  ]),
-  scholarships: new Set([
-    'id', 'person_id', 'type', 'amount', 'reason', 'academic_year',
-    'school', 'grade_level', 'status', 'approved_by', 'approved_at', 'created_at',
-  ]),
-  clan_articles: new Set([
-    'id', 'title', 'content', 'category', 'sort_order',
-    'is_featured', 'author_id', 'created_at', 'updated_at',
-  ]),
-  cau_duong_pools: new Set([
-    'id', 'name', 'ancestor_id', 'min_generation', 'max_age_lunar',
-    'description', 'is_active', 'created_at', 'updated_at',
-  ]),
-  cau_duong_assignments: new Set([
-    'id', 'pool_id', 'year', 'ceremony_type', 'host_person_id',
-    'actual_host_person_id', 'status', 'scheduled_date', 'actual_date',
-    'reason', 'notes', 'rotation_index', 'created_by', 'created_at', 'updated_at',
-  ]),
-  clan_documents: new Set([
-    'id', 'title', 'description', 'file_url', 'file_type', 'file_size',
-    'category', 'tags', 'person_id', 'uploaded_by', 'privacy_level',
-    'created_at', 'updated_at',
-  ]),
-};
+const IMPORT_TABLES = BACKUP_TABLES;
+const EXPORT_TABLES = BACKUP_TABLES;
 
 /** Interval durations in ms — mirrored from use-backup-schedule.ts */
 const INTERVAL_MS: Record<string, number> = {
@@ -128,7 +56,7 @@ function nextDueDate(interval: string, lastBackupAt: string | null): Date | null
 
 /** Mirror of the column-filter logic in restore/route.ts */
 function sanitizeRow(table: string, row: Record<string, unknown>): Record<string, unknown> {
-  const allowed = TABLE_COLUMNS[table];
+  const allowed = TABLE_COLUMNS[table as keyof typeof TABLE_COLUMNS];
   return Object.fromEntries(
     Object.entries(row).filter(([k]) => allowed?.has(k))
   );
@@ -154,8 +82,18 @@ function batchRows<T>(rows: T[], batchSize: number): T[][] {
 // ▌ 1. TABLE COVERAGE
 // ─────────────────────────────────────────────────────────────────────────────
 describe('Table coverage', () => {
-  it('exports exactly 13 tables (including clan_documents)', () => {
-    expect(EXPORT_TABLES.length).toBe(13);
+  it('exports all 18 tables (including clan_documents, clan_settings, feed, registrations)', () => {
+    expect(EXPORT_TABLES.length).toBe(18);
+    expect(EXPORT_TABLES).toContain('clan_settings');
+    expect(EXPORT_TABLES).toContain('member_registrations');
+    expect(EXPORT_TABLES).toContain('posts');
+    expect(EXPORT_TABLES).toContain('post_likes');
+    expect(EXPORT_TABLES).toContain('post_comments');
+  });
+
+  it('includes require_married and custom_order on cau_duong_pools allowlist', () => {
+    expect(TABLE_COLUMNS.cau_duong_pools.has('require_married')).toBe(true);
+    expect(TABLE_COLUMNS.cau_duong_pools.has('custom_order')).toBe(true);
   });
 
   it('import and export table lists are identical', () => {
@@ -521,7 +459,7 @@ describe('FK-safe table order', () => {
 
   it('delete order is reverse of insert order', () => {
     const deleteOrder = [...IMPORT_TABLES].reverse();
-    expect(deleteOrder[0]).toBe('clan_documents');
+    expect(deleteOrder[0]).toBe('post_comments');
     expect(deleteOrder[deleteOrder.length - 1]).toBe('people');
   });
 });
@@ -801,9 +739,9 @@ describe('Restore result structure', () => {
     expect(r.ok).toBe(true);
   });
 
-  it('result.tables covers all 13 import tables', () => {
+  it('result.tables covers all 18 import tables', () => {
     const r = buildRestoreResult('desktop', {});
-    expect(Object.keys(r.tables).length).toBe(13);
+    expect(Object.keys(r.tables).length).toBe(18);
   });
 
   it('total_inserted = sum of all table counts', () => {
@@ -870,5 +808,64 @@ describe('Cross-mode compatibility', () => {
     // evil_col stripped for both desktop and web (same allowlist)
     expect(sanitized['evil_col']).toBeUndefined();
     expect(sanitized['title']).toBe('Test');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ▌ 14. PREFLIGHT VALIDATION — validateBackupManifest (v2.0)
+// ─────────────────────────────────────────────────────────────────────────────
+describe('validateBackupManifest', () => {
+  it('accepts legacy 13-table backup and warns that omitted newer tables stay untouched', () => {
+    const res = validateBackupManifest(
+      {
+        version: '1.0',
+        tables: {
+          people: [{ id: 'p-1', handle: 'P001', display_name: 'Cụ Tổ' }],
+          families: [{ id: 'f-1', handle: 'F001', father_id: 'p-1' }],
+          children: [],
+          clan_documents: [
+            { id: 'd-1', title: 'Gia phả cũ', file_url: 'storage://documents/u1/old.pdf' },
+          ],
+        },
+      },
+      { isDesktop: false }
+    );
+    expect(res.ok).toBe(true);
+    expect(res.presentTables).toEqual(['people', 'families', 'children', 'clan_documents']);
+    expect(res.presentTables).not.toContain('clan_settings');
+    expect(res.warnings.length).toBeGreaterThan(0);
+  });
+
+  it('rejects broken non-nullable FK references and missing required fields', () => {
+    const res = validateBackupManifest(
+      {
+        version: '2.0',
+        tables: {
+          people: [{ id: 'p-1', handle: 'P001', display_name: '' }],
+          families: [],
+          children: [{ id: 'c-1', family_id: 'missing-fam', person_id: 'p-1' }],
+        },
+      },
+      { isDesktop: false }
+    );
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.includes('display_name'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('children.family_id'))).toBe(true);
+  });
+
+  it('rejects legacy public clan_documents URLs in web mode', () => {
+    const res = validateBackupManifest(
+      {
+        version: '2.0',
+        tables: {
+          clan_documents: [
+            { id: 'd-1', title: 'Doc', file_url: 'https://proj.supabase.co/storage/v1/object/public/media/a.pdf' },
+          ],
+        },
+      },
+      { isDesktop: false }
+    );
+    expect(res.ok).toBe(false);
+    expect(res.errors[0]).toContain('công khai cũ');
   });
 });

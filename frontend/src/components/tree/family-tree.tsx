@@ -25,6 +25,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
@@ -43,6 +49,7 @@ import {
   Loader2,
   FileText,
   Crosshair,
+  ImageDown,
 } from 'lucide-react';
 import type { Person } from '@/types';
 import {
@@ -52,6 +59,7 @@ import {
   DEFAULT_FULL_OPTIONS,
   type FullGiaPhaOptions,
 } from '@/lib/pdf-export';
+import { exportTreeToSvg, exportTreeToPng } from '@/lib/tree-image-export';
 import {
   exportFullGiaPhaWord,
   DEFAULT_FULL_WORD_OPTIONS,
@@ -426,11 +434,32 @@ export function FamilyTree() {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingFull, setIsExportingFull] = useState(false);
   const [isExportingWord, setIsExportingWord] = useState(false);
+  const [isExportingImage, setIsExportingImage] = useState(false);
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showWordDialog, setShowWordDialog] = useState(false);
   const [exportOptions, setExportOptions] = useState<FullGiaPhaOptions>(DEFAULT_FULL_OPTIONS);
   const [wordExportOptions, setWordExportOptions] =
     useState<FullGiaPhaWordOptions>(DEFAULT_FULL_WORD_OPTIONS);
+
+  const pinchStateRef = useRef<{
+    initialDist: number;
+    initialScale: number;
+    startPanX: number;
+    startPanY: number;
+    startMidX: number;
+    startMidY: number;
+  } | null>(null);
+  const isPanningRef = useRef(false);
+  const scaleRef = useRef(scale);
+  const panRef = useRef(pan);
+
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
 
   // Effective auto-collapse generation (user preference > smart default for large trees)
   const activeCollapseGen = useMemo(() => {
@@ -473,6 +502,50 @@ export function FamilyTree() {
     };
     containerEl.addEventListener('wheel', onWheel, { passive: false });
     return () => containerEl.removeEventListener('wheel', onWheel);
+  }, [containerEl]);
+
+  // Non-passive native touchmove listener for 2-finger pinch-to-zoom and 1-finger pan
+  useEffect(() => {
+    if (!containerEl) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStateRef.current) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        if (dist <= 0 || pinchStateRef.current.initialDist <= 0) return;
+
+        const rect = containerEl.getBoundingClientRect();
+        const curMidX = (t0.clientX + t1.clientX) / 2 - rect.left;
+        const curMidY = (t0.clientY + t1.clientY) / 2 - rect.top;
+
+        const { initialDist, initialScale, startPanX, startPanY, startMidX, startMidY } =
+          pinchStateRef.current;
+        const nextScale = Math.max(
+          0.25,
+          Math.min(2.5, Number((initialScale * (dist / initialDist)).toFixed(3)))
+        );
+        const ratio = nextScale / initialScale;
+        const nextPan = {
+          x: curMidX - (startMidX - startPanX) * ratio,
+          y: curMidY - (startMidY - startPanY) * ratio,
+        };
+        scaleRef.current = nextScale;
+        panRef.current = nextPan;
+        setScale(nextScale);
+        setPan(nextPan);
+      } else if (e.touches.length === 1 && isPanningRef.current) {
+        e.preventDefault();
+        const nextPan = {
+          x: e.touches[0].clientX - panStartRef.current.x,
+          y: e.touches[0].clientY - panStartRef.current.y,
+        };
+        panRef.current = nextPan;
+        setPan(nextPan);
+      }
+    };
+    containerEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => containerEl.removeEventListener('touchmove', onTouchMove);
   }, [containerEl]);
 
   // Precompute normalized search index once per data load
@@ -714,6 +787,43 @@ export function FamilyTree() {
     }
   }, [layout, data, clanSettings, exportOptions]);
 
+  const handleExportSvg = useCallback(() => {
+    if (!containerRef.current || !layout) return;
+    try {
+      exportTreeToSvg(containerRef.current, layout.width, layout.height, layout.offsetX, {
+        title: clanSettings?.clan_full_name || 'Gia Phả Điện Tử',
+        subtitle: `${layout.nodes.length} thành viên`,
+      });
+      toast.success('Đã tải xuống sơ đồ SVG (không giới hạn thành viên)');
+    } catch (err) {
+      console.error('[SVG export]', err);
+      toast.error(err instanceof Error ? err.message : 'Lỗi khi xuất SVG.');
+    }
+  }, [layout, clanSettings]);
+
+  const handleExportPng = useCallback(async () => {
+    if (!containerRef.current || !layout) return;
+    setIsExportingImage(true);
+    try {
+      const result = await exportTreeToPng(
+        containerRef.current,
+        layout.width,
+        layout.height,
+        layout.offsetX,
+        {
+          title: clanSettings?.clan_full_name || 'Gia Phả Điện Tử',
+          subtitle: `${layout.nodes.length} thành viên`,
+        }
+      );
+      toast.success(`Đã xuất ảnh PNG (${result.width}×${result.height}px)`);
+    } catch (err) {
+      console.error('[PNG export]', err);
+      toast.error(err instanceof Error ? err.message : 'Lỗi khi xuất PNG.');
+    } finally {
+      setIsExportingImage(false);
+    }
+  }, [layout, clanSettings]);
+
   // Zoom / pan handlers
   const handleZoomIn = () => setScale((s) => Math.min(2.5, Number((s + 0.1).toFixed(2))));
   const handleZoomOut = () => setScale((s) => Math.max(0.25, Number((s - 0.1).toFixed(2))));
@@ -741,25 +851,48 @@ export function FamilyTree() {
   const handleMouseUp = () => setIsPanning(false);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length === 1) {
+    if (e.touches.length === 2 && containerRef.current) {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const initialDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const rect = containerRef.current.getBoundingClientRect();
+      pinchStateRef.current = {
+        initialDist,
+        initialScale: scaleRef.current,
+        startPanX: panRef.current.x,
+        startPanY: panRef.current.y,
+        startMidX: (t0.clientX + t1.clientX) / 2 - rect.left,
+        startMidY: (t0.clientY + t1.clientY) / 2 - rect.top,
+      };
+      isPanningRef.current = false;
+      setIsPanning(false);
+    } else if (e.touches.length === 1) {
+      pinchStateRef.current = null;
+      isPanningRef.current = true;
       setIsPanning(true);
       panStartRef.current = {
-        x: e.touches[0].clientX - pan.x,
-        y: e.touches[0].clientY - pan.y,
+        x: e.touches[0].clientX - panRef.current.x,
+        y: e.touches[0].clientY - panRef.current.y,
       };
     }
   };
 
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (isPanning && e.touches.length === 1) {
-      setPan({
-        x: e.touches[0].clientX - panStartRef.current.x,
-        y: e.touches[0].clientY - panStartRef.current.y,
-      });
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length === 1) {
+      // Transition cleanly from 2-finger pinch back to 1-finger pan without jumping
+      pinchStateRef.current = null;
+      isPanningRef.current = true;
+      setIsPanning(true);
+      panStartRef.current = {
+        x: e.touches[0].clientX - panRef.current.x,
+        y: e.touches[0].clientY - panRef.current.y,
+      };
+      return;
     }
+    pinchStateRef.current = null;
+    isPanningRef.current = false;
+    setIsPanning(false);
   };
-
-  const handleTouchEnd = () => setIsPanning(false);
 
   const handleMinimapClick = useCallback(
     (x: number, y: number) => {
@@ -992,6 +1125,33 @@ export function FamilyTree() {
           Minimap
         </Button>
 
+        {/* Unlimited SVG & high-res PNG export (desktop & mobile) */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={isExportingImage || !layout}
+              title="Xuất ảnh sơ đồ cây (SVG vector hoặc PNG độ phân giải cao)"
+            >
+              {isExportingImage ? (
+                <Loader2 className="h-4 w-4 sm:mr-2 animate-spin" />
+              ) : (
+                <ImageDown className="h-4 w-4 sm:mr-2" />
+              )}
+              <span className="hidden sm:inline">Xuất ảnh</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={handleExportSvg}>
+              Ảnh vector SVG (in khổ lớn, không giới hạn)
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void handleExportPng()}>
+              Ảnh PNG (độ phân giải cao)
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
         {/* Tree-only PDF export */}
         <Button
           variant="ghost"
@@ -1065,15 +1225,15 @@ export function FamilyTree() {
       {/* Tree container */}
       <div
         ref={containerCallbackRef}
-        className="border rounded-lg bg-muted/30 overflow-hidden relative select-none"
+        className="border rounded-lg bg-muted/30 overflow-hidden relative select-none touch-none"
         style={{ height: '60vh', cursor: isPanning ? 'grabbing' : 'grab' }}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
         onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
       >
         <svg width="100%" height="100%" style={{ minWidth: '100%', minHeight: '100%' }}>
           <g transform={`translate(${pan.x}, ${pan.y}) scale(${scale})`}>

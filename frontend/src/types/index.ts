@@ -602,3 +602,21 @@ export const CHI = ['Thân', 'Dậu', 'Tuất', 'Hợi', 'Tý', 'Sửu', 'Dần'
 export function getZodiacYear(year: number): string {
   return `${CAN[year % 10]} ${CHI[year % 12]}`;
 }
+
+// ─── Admin Audit Logs ─────────────────────────────────────────────────────────
+
+export type AuditAction = 'INSERT' | 'UPDATE' | 'DELETE';
+
+export interface AuditLog {
+  id: string;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  action: AuditAction;
+  table_name: string;
+  record_id: string | null;
+  summary: string | null;
+  old_data: Record<string, unknown> | string | null;
+  new_data: Record<string, unknown> | string | null;
+  created_at: string;
+}
+

@@ -26,6 +26,8 @@ import {
 } from '@/lib/supabase-data-documents';
 import { removeVietnameseDiacritics } from '@/lib/format-utils';
 import { generateGoogleNoncePair } from '@/lib/google-nonce';
+import { timingSafeSecretEquals } from '@/lib/timing-safe';
+import { getSiteUrl } from '@/lib/site-url';
 
 describe('safeNextPath', () => {
   it('allows valid internal relative paths with query and hash', () => {
@@ -239,19 +241,89 @@ describe('Google Identity Services CSP & COOP headers', () => {
   const vercelJson = fs.readFileSync(path.join(frontendDir, 'vercel.json'), 'utf8');
   const nextConfig = fs.readFileSync(path.join(frontendDir, 'next.config.ts'), 'utf8');
 
-  it('allows Google GIS endpoints and keeps object-src/frame-ancestors locked in vercel.json and next.config.ts', () => {
+  it('allows Google GIS endpoints, tightens connect-src, and enforces security headers', () => {
     const requiredSnippets = [
       'https://accounts.google.com/gsi/client',
       'https://accounts.google.com/gsi/style',
       "frame-src 'self' https://accounts.google.com/gsi/",
+      'https://*.supabase.co',
+      'wss://*.supabase.co',
       "object-src 'none'",
       "frame-ancestors 'none'",
       'Cross-Origin-Opener-Policy',
       'same-origin-allow-popups',
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=()',
     ];
     for (const snippet of requiredSnippets) {
       expect(vercelJson).toContain(snippet);
       expect(nextConfig).toContain(snippet);
     }
+    expect(vercelJson).toContain('Strict-Transport-Security');
+    expect(vercelJson).toContain('upgrade-insecure-requests');
+    expect(vercelJson).not.toContain('X-XSS-Protection');
+    expect(vercelJson).not.toContain("connect-src 'self' https: wss:;");
+    // Keep localhost HTTP dev working in next.config.ts (ignore comments)
+    const nextConfigCode = nextConfig.replace(/\/\/.*$/gm, '');
+    expect(nextConfigCode).not.toContain('upgrade-insecure-requests');
+    // Preserve Vercel crons & /welcome redirect
+    expect(vercelJson).toContain('/api/cron');
+    expect(vercelJson).toContain('/welcome');
+  });
+});
+
+describe('timingSafeSecretEquals', () => {
+  it('matches identical non-empty secrets and rejects mismatches or empty values', () => {
+    expect(timingSafeSecretEquals('Bearer secret-123', 'Bearer secret-123')).toBe(true);
+    expect(timingSafeSecretEquals('Bearer secret-124', 'Bearer secret-123')).toBe(false);
+    expect(timingSafeSecretEquals('short', 'much-longer-secret')).toBe(false);
+    expect(timingSafeSecretEquals('', '')).toBe(false);
+    expect(timingSafeSecretEquals(null, 'secret')).toBe(false);
+    expect(timingSafeSecretEquals('secret', undefined)).toBe(false);
+  });
+});
+
+describe('getSiteUrl', () => {
+  const originalSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+
+  afterEach(() => {
+    if (originalSiteUrl === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = originalSiteUrl;
+  });
+
+  it('defaults to https://giapha.la.id.vn and trims trailing slashes', () => {
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+    expect(getSiteUrl()).toBe('https://giapha.la.id.vn');
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://example.org///';
+    expect(getSiteUrl()).toBe('https://example.org');
+  });
+});
+
+describe('migration 24 & supabase/config.toml', () => {
+  const frontendDir = path.resolve(__dirname, '../../..');
+  const migration24 = fs.readFileSync(
+    path.join(frontendDir, 'supabase/migrations/20261229000024_feed_storage_and_audit_logs.sql'),
+    'utf8'
+  );
+  const configToml = fs.readFileSync(
+    path.join(frontendDir, 'supabase/config.toml'),
+    'utf8'
+  );
+
+  it('adds verified-member feed upload/delete policies and immutable audit_logs table without touching keep_alive_logs', () => {
+    expect(migration24).toContain('CREATE POLICY "Verified members upload own feed media"');
+    expect(migration24).toContain('CREATE POLICY "Verified members delete own feed media"');
+    expect(migration24).toContain('CREATE TABLE IF NOT EXISTS public.audit_logs');
+    expect(migration24).toContain('CREATE OR REPLACE FUNCTION public.record_audit_log()');
+    expect(migration24).toContain('CREATE POLICY "Active admins read audit logs"');
+    expect(migration24).not.toContain('DROP POLICY IF EXISTS "Allow public inserts"');
+    expect(migration24).not.toContain('REVOKE ALL ON public.keep_alive_logs');
+  });
+
+  it('uses integer SMTP port and non-deprecated auth.email.enabled in config.toml', () => {
+    expect(configToml).toMatch(/^enabled\s*=\s*true$/m);
+    expect(configToml).not.toMatch(/^enable_signup\s*=/m);
+    expect(configToml).toMatch(/^port\s*=\s*587$/m);
+    expect(configToml).not.toContain('"env(SMTP_PORT)"');
   });
 });

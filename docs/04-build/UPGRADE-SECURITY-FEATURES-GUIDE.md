@@ -33,6 +33,10 @@ Mở **Supabase Dashboard → SQL Editor** (role `postgres`), lần lượt ch�
    - Thêm phương thức `"google"` vào `clan_settings.login_config->'methods'`, giữ nguyên email/mật khẩu và email OTP.
 3. `frontend/supabase/migrations/20261229000023_search_people_unaccent.sql`
    - Kích hoạt extension `unaccent` và tạo hàm `search_people_advanced(search_term, ignore_acc)` (`SECURITY INVOKER`, tôn trọng RLS, xử lý `đ`/`Đ`).
+4. `frontend/supabase/migrations/20261229000024_feed_storage_and_audit_logs.sql`
+   - Bổ sung policy cho phép thành viên đã xác minh (`is_verified_member()`) tải lên/xóa ảnh bài đăng trong đúng thư mục `feed/{auth.uid()}/...` của bucket `media` (không chạm được ảnh gia phả `people/...`).
+   - Tạo bảng nhật ký chỉ-đọc `public.audit_logs` (chỉ `active admin` đọc được, khóa ghi từ client) kèm trigger `record_audit_log()` lưu diff gọn (bỏ qua cập nhật no-op và `updated_at`) trên 6 bảng quan trọng: `people`, `profiles`, `clan_documents`, `clan_settings`, `member_registrations`, `fund_transactions`.
+   - Không chạm vào `public.keep_alive_logs`.
 
 ## 2. Di chuyển tài liệu cũ sang bucket private `documents`
 
@@ -51,6 +55,7 @@ node scripts/migrate-private-documents.mjs --apply
 Lưu ý:
 - Các tài liệu legacy chưa migrate sẽ tạm thời trả về HTTP `409` khi truy cập qua `/api/documents/[id]/file`.
 - Bản sao lưu `.zip` cũ chứa URL công khai trong `clan_documents` sẽ bị `/api/backup/restore` từ chối trước khi xóa dữ liệu; hãy tạo bản sao lưu mới sau khi hoàn tất di chuyển.
+- **Backup/Restore v2:** xuất đủ 18 bảng (thêm `clan_settings`, `member_registrations`, `posts`, `post_likes`, `post_comments`), phân trang không bị cắt ở mốc 1.000 dòng, khôi phục đủ cột `require_married` và `custom_order` của `cau_duong_pools`, hỗ trợ xem trước (`dry_run=true`) và giữ nguyên các bảng mới khi khôi phục bản sao lưu 13 bảng cũ.
 
 ## 3. Cấu hình Google OAuth & Magic Link (`/auth/confirm`)
 
@@ -72,13 +77,20 @@ Tài khoản Google mới vẫn mặc định là `viewer` chưa xác minh (`is_
 - **Magic Link:** `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=magiclink&next=/`
 - **Reset Password:** `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=recovery&next=/reset-password`
 
+### Biến môi trường tùy chọn
+- `NEXT_PUBLIC_SITE_URL`: mặc định là `https://giapha.la.id.vn` (dùng cho `metadataBase`, `sitemap.xml`, `robots.txt`).
+- `CRON_SECRET`: bắt buộc cho Vercel Cron `/api/cron` (kiểm tra bằng `timingSafeEqual`, vừa giữ Supabase hoạt động vừa tự động gửi thông báo nhắc ngày giỗ/sự kiện trước 3 ngày và đúng ngày theo múi giờ Việt Nam).
+
 ## 4. Danh sách kiểm tra sau khi Vercel deploy
 
-- [ ] `POST /api/backup` và `POST /api/backup/restore` từ chối `viewer` và `editor` (`403`), chỉ cho phép `admin` đã xác thực MFA.
+- [ ] `POST /api/backup` và `POST /api/backup/restore` từ chối `viewer` và `editor` (`403`), chỉ cho phép `admin` đã xác thực MFA; chọn file khôi phục hiển thị hộp thoại xem trước (`dry_run=true`).
 - [ ] `GET /api/debug/auth` trả về `404` trên Production.
 - [ ] Tài liệu mới tải lên lưu dạng `storage://documents/...` và mở qua `/api/documents/[id]/file` (redirect signed URL 60s, header `Cache-Control: private, no-store`).
+- [ ] Thành viên thường (`viewer` đã xác minh) tải ảnh lên bài đăng `/feed` thành công (vào `feed/{auth.uid()}/...`).
 - [ ] Form `/register-member` gửi qua `POST /api/registrations` và bị giới hạn 3 lần/giờ/IP (hoặc `503` nếu chưa chạy migration 21).
 - [ ] Tài khoản bật MFA bị buộc xác thực TOTP (`?mfa=1`) trước khi truy cập trang/API bảo vệ.
-- [ ] Header `Content-Security-Policy` xuất hiện trong response HTTP.
+- [ ] Header `Content-Security-Policy` (đã siết `connect-src`), `Strict-Transport-Security`, và `Permissions-Policy` xuất hiện trong response HTTP.
+- [ ] Trang `/admin/audit` hiển thị lịch sử thay đổi cho Admin sau khi chạy Migration 24.
+- [ ] `/manifest.webmanifest`, `/robots.txt`, `/sitemap.xml` truy cập được không cần đăng nhập; trên di động có thể thêm ra màn hình chính (PWA) và chụm 2 ngón tay để phóng to/thu nhỏ cây gia phả.
 - [ ] Chuyển đổi Sáng / Tối / Theo hệ thống hoạt động mượt ở thanh header.
-- [ ] Cây gia phả hỗ trợ tìm kiếm không dấu, phím mũi tên/Enter, nút Định vị và ô chọn **Thu gọn từ đời**.
+- [ ] Cây gia phả hỗ trợ tìm kiếm không dấu, phím mũi tên/Enter, nút Định vị, ô chọn **Thu gọn từ đời**, và nút **Xuất ảnh** (SVG vector không giới hạn / PNG độ phân giải cao).

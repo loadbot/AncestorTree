@@ -62,6 +62,7 @@ import {
   MessageSquare,
   Bell,
   Landmark,
+  History,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { useElderly } from '@/contexts/elderly-context';
@@ -117,6 +118,7 @@ const adminNavItems = [
   { title: 'Nhập GEDCOM', url: '/admin/import', icon: Upload },
   { title: 'Trùng lặp', url: '/admin/duplicates', icon: Copy },
   { title: 'Đơn ghi danh', url: '/admin/registrations', icon: Landmark },
+  { title: 'Nhật ký hoạt động', url: '/admin/audit', icon: History },
   { title: 'Cài đặt', url: '/admin/settings', icon: Settings },
   { title: 'Sao lưu dữ liệu', url: '/admin/backup', icon: DatabaseBackup },
 ];
