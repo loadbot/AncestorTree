@@ -36,6 +36,7 @@ interface QueryPayload {
   filters: Filter[];
   order?: { column: string; ascending: boolean }[];
   limit?: number;
+  offset?: number;
   single?: boolean;
   maybeSingle?: boolean;
 }
@@ -185,13 +186,22 @@ function executeSelect(db: Database, payload: QueryPayload): QueryResult {
     sql += ` ORDER BY ${orderParts.join(', ')}`;
   }
 
-  // LIMIT
-  if (payload.limit) {
-    sql += ` LIMIT ${payload.limit}`;
+  // LIMIT / OFFSET
+  const execParams = [...params];
+  if (payload.limit !== undefined && Number.isFinite(payload.limit)) {
+    sql += ` LIMIT ?`;
+    execParams.push(Math.max(0, Math.floor(payload.limit)));
+    if (payload.offset !== undefined && Number.isFinite(payload.offset)) {
+      sql += ` OFFSET ?`;
+      execParams.push(Math.max(0, Math.floor(payload.offset)));
+    }
+  } else if (payload.offset !== undefined && Number.isFinite(payload.offset)) {
+    sql += ` LIMIT -1 OFFSET ?`;
+    execParams.push(Math.max(0, Math.floor(payload.offset)));
   }
 
   const stmt = db.prepare(sql);
-  stmt.bind(params);
+  stmt.bind(execParams);
 
   const rows: Record<string, unknown>[] = [];
   while (stmt.step()) {

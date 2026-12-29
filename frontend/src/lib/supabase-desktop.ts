@@ -31,6 +31,7 @@ interface QueryPayload {
   filters: Filter[];
   order?: { column: string; ascending: boolean }[];
   limit?: number;
+  offset?: number;
   single?: boolean;
   maybeSingle?: boolean;
 }
@@ -108,6 +109,14 @@ class DesktopQueryBuilder {
 
   limit(count: number): this {
     this.payload.limit = count;
+    return this;
+  }
+
+  range(from: number, to: number): this {
+    const safeFrom = Math.max(0, Math.floor(from));
+    const safeTo = Math.max(safeFrom - 1, Math.floor(to));
+    this.payload.offset = safeFrom;
+    this.payload.limit = Math.max(0, safeTo - safeFrom + 1);
     return this;
   }
 

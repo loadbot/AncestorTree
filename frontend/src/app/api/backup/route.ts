@@ -1,26 +1,20 @@
 /**
  * @project AncestorTree
  * @file src/app/api/backup/route.ts
- * @description Unified backup API — exports all 13 tables to a single ZIP file.
+ * @description Unified backup API — exports all 18 tables to a single ZIP file.
  *              Works in both Desktop (SQLite via sql.js) and Web (Supabase) modes.
  *              Desktop: queries SQLite directly + optional media embedding.
- *              Web:     uses service-role client to bypass RLS; inline media skipped.
- * @version 1.0.0
- * @updated 2026-02-28
+ *              Web:     uses service-role client with pagination (no 1,000-row cap);
+ *                       inline media skipped.
+ * @version 2.0.0
+ * @updated 2026-12-29
  */
 
 import { NextRequest, NextResponse } from 'next/server';
 import AdmZip from 'adm-zip';
+import { BACKUP_TABLES } from '@/lib/backup-schema';
 import { secureRequestAdmin } from '@/lib/server-session';
-
-/** All tables exported (profiles skipped — CTO Obs 3: UUID remapping) */
-const EXPORT_TABLES = [
-  'people', 'families', 'children',
-  'contributions', 'events', 'media',
-  'achievements', 'fund_transactions', 'scholarships', 'clan_articles',
-  'cau_duong_pools', 'cau_duong_assignments',
-  'clan_documents',
-] as const;
+import { fetchAllRows } from '@/lib/supabase-pagination';
 
 type IncludeMedia = 'skip' | 'reference' | 'inline';
 
@@ -60,7 +54,7 @@ export async function POST(request: NextRequest) {
       const { getDatabase } = await import('../desktop-db/sqlite-db');
       const db = await getDatabase();
 
-      for (const table of EXPORT_TABLES) {
+      for (const table of BACKUP_TABLES) {
         try {
           const result = db.exec(`SELECT * FROM "${table}"`);
           if (result.length > 0) {
@@ -107,15 +101,17 @@ export async function POST(request: NextRequest) {
         }
       }
 
-    // ── Web mode: query Supabase with service role ─────────────────────────
+    // ── Web mode: query Supabase with service role & pagination ───────────
     } else {
       const { createServiceRoleClient } = await import('@/lib/supabase');
       const supabase = createServiceRoleClient();
 
-      for (const table of EXPORT_TABLES) {
+      for (const table of BACKUP_TABLES) {
         try {
-          const { data } = await supabase.from(table).select('*');
-          exportedData[table] = data ?? [];
+          const rows = await fetchAllRows<Record<string, unknown>>(supabase, table, '*', {
+            orderBy: 'id',
+          });
+          exportedData[table] = rows;
         } catch {
           exportedData[table] = [];
         }
@@ -125,12 +121,12 @@ export async function POST(request: NextRequest) {
 
     // ── Build manifest ─────────────────────────────────────────────────────
     const manifest = {
-      version: '1.0',
+      version: '2.0',
       app_version: APP_VERSION,
       exported_at: new Date().toISOString(),
       mode: isDesktop ? 'desktop' : 'web',
       include_media: includeMedia,
-      row_counts: Object.fromEntries(EXPORT_TABLES.map(t => [t, exportedData[t].length])),
+      row_counts: Object.fromEntries(BACKUP_TABLES.map(t => [t, exportedData[t].length])),
       tables: exportedData,
     };
 
@@ -140,8 +136,6 @@ export async function POST(request: NextRequest) {
     const filename = `giapha-${new Date().toISOString().slice(0, 10)}.zip`;
 
     // ── Docker volume persistence (BACKUP_DIR env var) ──────────────────────
-    // When running in Docker, mount a host directory to BACKUP_DIR so backup
-    // ZIPs are persisted on the host filesystem in addition to the download.
     const backupDir = process.env.BACKUP_DIR;
     if (backupDir) {
       try {
@@ -167,7 +161,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Sao lưu thất bại' },
-      { status: 500 }
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

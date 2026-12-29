@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/select';
 import { ImagePlus, X, Loader2, Send } from 'lucide-react';
 import { useCreatePost } from '@/hooks/use-feed';
+import { useAuth } from '@/components/auth/auth-provider';
 import { POST_TYPE_LABELS } from '@/types';
 import type { PostType } from '@/types';
 import { toast } from 'sonner';
@@ -28,17 +29,20 @@ import { supabase } from '@/lib/supabase';
 
 const MAX_IMAGES = 5;
 const MAX_CONTENT_LENGTH = 5000;
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 interface ComposeBoxProps {
   onPostCreated?: () => void;
 }
 
 export function ComposeBox({ onPostCreated }: ComposeBoxProps) {
+  const { user } = useAuth();
   const [content, setContent] = useState('');
   const [postType, setPostType] = useState<PostType>('general');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadedPathsRef = useRef<Map<string, string>>(new Map());
   const createPost = useCreatePost();
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -56,12 +60,21 @@ export function ComposeBox({ onPostCreated }: ComposeBoxProps) {
 
     try {
       const isDesktop = process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
+      let ownerUserId = user?.id ?? null;
+      if (!isDesktop && !ownerUserId) {
+        const { data } = await supabase.auth.getUser();
+        ownerUserId = data.user?.id ?? null;
+      }
+      if (!isDesktop && !ownerUserId) {
+        toast.error('Vui lòng đăng nhập lại để tải ảnh lên');
+        return;
+      }
 
       const newUrls: string[] = [];
 
       for (const file of filesToUpload) {
-        if (!file.type.startsWith('image/')) {
-          toast.error(`"${file.name}" không phải ảnh`);
+        if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+          toast.error(`"${file.name}" không đúng định dạng (chỉ hỗ trợ JPG, PNG, WebP, GIF)`);
           continue;
         }
         if (file.size > 5 * 1024 * 1024) {
@@ -78,12 +91,17 @@ export function ComposeBox({ onPostCreated }: ComposeBoxProps) {
           const data = await res.json();
           newUrls.push(data.url || `/api/media/feed/${file.name}`);
         } else {
-          // Web: upload to Supabase Storage
-          const ext = file.name.split('.').pop() || 'jpg';
-          const path = `feed/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-          const { error } = await supabase.storage.from('media').upload(path, file);
+          // Web: upload to Supabase Storage under feed/{auth.uid()}/... (enforced by RLS)
+          const rawExt = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+          const ext = /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'jpg';
+          const path = `feed/${ownerUserId}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+          const { error } = await supabase.storage.from('media').upload(path, file, {
+            contentType: file.type,
+            upsert: false,
+          });
           if (error) throw error;
           const { data: urlData } = supabase.storage.from('media').getPublicUrl(path);
+          uploadedPathsRef.current.set(urlData.publicUrl, path);
           newUrls.push(urlData.publicUrl);
         }
       }
@@ -98,7 +116,15 @@ export function ComposeBox({ onPostCreated }: ComposeBoxProps) {
   };
 
   const removeImage = (index: number) => {
+    const targetUrl = imageUrls[index];
     setImageUrls(prev => prev.filter((_, i) => i !== index));
+    if (targetUrl) {
+      const storagePath = uploadedPathsRef.current.get(targetUrl);
+      if (storagePath) {
+        uploadedPathsRef.current.delete(targetUrl);
+        void supabase.storage.from('media').remove([storagePath]).catch(() => {});
+      }
+    }
   };
 
   const handleSubmit = async () => {
@@ -114,6 +140,7 @@ export function ComposeBox({ onPostCreated }: ComposeBoxProps) {
         post_type: postType,
         images: imageUrls.length > 0 ? imageUrls : undefined,
       });
+      uploadedPathsRef.current.clear();
       setContent('');
       setPostType('general');
       setImageUrls([]);

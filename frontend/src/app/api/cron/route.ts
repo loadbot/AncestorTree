@@ -1,23 +1,25 @@
 /**
  * @project AncestorTree
  * @file src/app/api/cron/route.ts
- * @description Vercel Cron — lightweight database keep-alive ping
- * @version 1.0.1
- * @updated 2026-04-05
+ * @description Vercel Cron — database keep-alive ping + daily giỗ/event reminders
+ * @version 2.0.0
+ * @updated 2026-12-29
  */
 
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { timingSafeSecretEquals } from '@/lib/timing-safe';
+import { dispatchEventReminders, type DispatchRemindersResult } from '@/lib/event-reminders';
 
 // 1. Force Next.js to bypass Route Handler caching
 export const dynamic = 'force-dynamic';
-export const revalidate = 0; 
+export const revalidate = 0;
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
   const cronSecret = process.env.CRON_SECRET;
 
-  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+  if (!cronSecret || !timingSafeSecretEquals(authHeader, `Bearer ${cronSecret}`)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -42,9 +44,18 @@ export async function GET(request: Request) {
 
     if (error) throw error;
 
+    let reminders: DispatchRemindersResult | null = null;
+    try {
+      reminders = await dispatchEventReminders(supabase);
+    } catch (reminderErr: unknown) {
+      const msg = reminderErr instanceof Error ? reminderErr.message : 'Unknown error';
+      console.error('[cron] event reminders failed:', msg);
+    }
+
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),
+      reminders,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown error';

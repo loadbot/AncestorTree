@@ -1,13 +1,13 @@
-'use client';
 /**
  * @project AncestorTree
  * @file src/app/(main)/admin/backup/page.tsx
- * @description Trang Sao lưu & Khôi phục — 1 click export, 1 click import,
- *              tự động sao lưu định kỳ. Hoạt động ở cả chế độ Desktop (SQLite)
- *              và Web (Supabase). Giao diện hoàn toàn bằng tiếng Việt.
- * @version 1.0.0
- * @updated 2026-02-28
+ * @description Trang Sao lưu & Khôi phục — xuất 18 bảng, xem trước (dry-run) trước khi
+ *              khôi phục, tự động sao lưu định kỳ. Hoạt động ở cả Desktop và Web.
+ * @version 2.0.0
+ * @updated 2026-12-29
  */
+
+'use client';
 
 import { useState, useEffect, useRef } from 'react';
 import {
@@ -22,43 +22,55 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { useAuth } from '@/components/auth/auth-provider';
 import { useBackupSchedule, type BackupInterval } from '@/hooks/use-backup-schedule';
+import { BACKUP_TABLE_LABELS } from '@/lib/backup-schema';
 
 type IncludeMedia = 'skip' | 'reference' | 'inline';
 
 interface RestoreResult {
   total_inserted: number;
   tables: Record<string, number>;
+  warnings?: string[];
   errors?: string[];
   mode?: string;
 }
 
-const TABLE_NAMES: Record<string, string> = {
-  people: 'Thành viên',
-  families: 'Gia đình',
-  children: 'Con cái',
-  contributions: 'Đề xuất',
-  events: 'Sự kiện',
-  media: 'Hình ảnh',
-  achievements: 'Vinh danh',
-  fund_transactions: 'Giao dịch quỹ',
-  scholarships: 'Học bổng',
-  clan_articles: 'Hương ước',
-  cau_duong_pools: 'Nhóm cầu đương',
-  cau_duong_assignments: 'Lịch cầu đương',
-  clan_documents: 'Tài liệu',
-};
+interface RestorePreview {
+  ok: boolean;
+  dry_run: true;
+  version: string | null;
+  exported_at: string | null;
+  tables: Record<string, number>;
+  total_rows: number;
+  warnings: string[];
+  errors: string[];
+}
 
 const isDesktop = process.env.NEXT_PUBLIC_DESKTOP_MODE === 'true';
+
+function getTableLabel(table: string): string {
+  return BACKUP_TABLE_LABELS[table as keyof typeof BACKUP_TABLE_LABELS] ?? table;
+}
 
 export default function BackupPage() {
   const { isAdmin } = useAuth();
   const [exporting, setExporting] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [includeMedia, setIncludeMedia] = useState<IncludeMedia>('reference');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoBackupTriggered = useRef(false);
@@ -112,21 +124,43 @@ export default function BackupPage() {
     }
   }
 
-  // ── Restore handler ────────────────────────────────────────────────────
-  async function handleRestore(file: File) {
-    if (!window.confirm(
-      `Xác nhận khôi phục từ "${file.name}"?\n\nTOÀN BỘ dữ liệu hiện tại sẽ bị XÓA và thay thế bằng dữ liệu trong file sao lưu.\n\nHành động này KHÔNG THỂ hoàn tác.`
-    )) return;
-
-    setRestoring(true);
+  // ── Dry-run preview before destructive restore ─────────────────────────
+  async function handleSelectRestoreFile(file: File) {
+    setPreviewing(true);
     setRestoreResult(null);
+    setPendingFile(file);
     try {
       const formData = new FormData();
       formData.append('file', file);
+      formData.append('dry_run', 'true');
+      const res = await fetch('/api/backup/restore', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (data && typeof data.dry_run === 'boolean') {
+        setPreview(data as RestorePreview);
+      } else {
+        throw new Error(data?.error || 'Không thể kiểm tra file sao lưu');
+      }
+    } catch (err) {
+      setPendingFile(null);
+      setPreview(null);
+      toast.error(err instanceof Error ? err.message : 'Không thể kiểm tra file sao lưu');
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function handleConfirmRestore() {
+    if (!pendingFile || !preview?.ok) return;
+    setRestoring(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', pendingFile);
       const res = await fetch('/api/backup/restore', { method: 'POST', body: formData });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Khôi phục thất bại');
-      setRestoreResult(data);
+      setRestoreResult(data as RestoreResult);
+      setPendingFile(null);
+      setPreview(null);
       toast.success(`Khôi phục thành công — ${data.total_inserted} bản ghi`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Khôi phục thất bại');
@@ -135,9 +169,16 @@ export default function BackupPage() {
     }
   }
 
+  const closePreview = () => {
+    if (restoring) return;
+    setPendingFile(null);
+    setPreview(null);
+  };
+
   const formatDate = (d: Date | null | string) => {
     if (!d) return '—';
     const dt = typeof d === 'string' ? new Date(d) : d;
+    if (Number.isNaN(dt.getTime())) return '—';
     return dt.toLocaleDateString('vi-VN', {
       day: '2-digit', month: '2-digit', year: 'numeric',
       hour: '2-digit', minute: '2-digit',
@@ -168,7 +209,7 @@ export default function BackupPage() {
           Sao lưu &amp; Khôi phục
         </h1>
         <p className="text-muted-foreground mt-1 text-sm">
-          Xuất toàn bộ dữ liệu gia phả ra một file ZIP duy nhất và khôi phục khi cần thiết.
+          Xuất toàn bộ 18 bảng dữ liệu gia phả ra một file ZIP duy nhất và kiểm tra trước khi khôi phục.
         </p>
       </div>
 
@@ -191,9 +232,7 @@ export default function BackupPage() {
         </div>
       )}
 
-      {/* ══════════════════════════════════════════════════════════════════
-          SECTION 1 — SAO LƯU NGAY
-      ══════════════════════════════════════════════════════════════════ */}
+      {/* ── SECTION 1: SAO LƯU NGAY ── */}
       <div className="rounded-xl border p-6 space-y-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-lg bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center flex-shrink-0">
@@ -202,12 +241,11 @@ export default function BackupPage() {
           <div>
             <h2 className="font-semibold text-lg">Sao lưu ngay</h2>
             <p className="text-sm text-muted-foreground">
-              Tải xuống toàn bộ dữ liệu gia phả dưới dạng 1 file ZIP.
+              Tải xuống toàn bộ dữ liệu (bao gồm cài đặt dòng họ, bài viết, đơn ghi danh...) dưới dạng 1 file ZIP.
             </p>
           </div>
         </div>
 
-        {/* Media option (desktop only — web mode uses reference by default) */}
         {isDesktop && (
           <div className="space-y-2">
             <p className="text-sm font-medium">Tùy chọn hình ảnh:</p>
@@ -237,7 +275,7 @@ export default function BackupPage() {
         {!isDesktop && (
           <div className="flex items-start gap-2 p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 text-xs">
             <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
-            <span>Chế độ Web: ảnh được lưu dưới dạng đường dẫn (liên kết Supabase Storage).</span>
+            <span>Chế độ Web: hỗ trợ xuất đầy đủ vượt mốc 1.000 dòng/bảng; ảnh được lưu dưới dạng đường dẫn Supabase Storage.</span>
           </div>
         )}
 
@@ -261,9 +299,7 @@ export default function BackupPage() {
         )}
       </div>
 
-      {/* ══════════════════════════════════════════════════════════════════
-          SECTION 2 — KHÔI PHỤC
-      ══════════════════════════════════════════════════════════════════ */}
+      {/* ── SECTION 2: KHÔI PHỤC ── */}
       <div className="rounded-xl border p-6 space-y-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-lg bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center flex-shrink-0">
@@ -272,7 +308,7 @@ export default function BackupPage() {
           <div>
             <h2 className="font-semibold text-lg">Khôi phục dữ liệu</h2>
             <p className="text-sm text-muted-foreground">
-              Chọn file ZIP đã sao lưu trước đó để khôi phục toàn bộ dữ liệu.
+              Chọn file ZIP đã sao lưu — hệ thống sẽ kiểm tra tính toàn vẹn và hiển thị xem trước trước khi ghi đè.
             </p>
           </div>
         </div>
@@ -280,11 +316,10 @@ export default function BackupPage() {
         <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 dark:bg-red-900/20 text-red-800 dark:text-red-200 text-sm">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <span>
-            <strong>Cảnh báo:</strong> Toàn bộ dữ liệu hiện tại sẽ bị <strong>xóa hoàn toàn</strong> và thay thế bằng dữ liệu trong file sao lưu. Hành động này không thể hoàn tác.
+            <strong>Lưu ý:</strong> Các bảng có mặt trong file sao lưu sẽ được thay thế hoàn toàn. Bản sao lưu cũ (13 bảng) vẫn giữ nguyên các bảng mới như Cài đặt dòng họ.
           </span>
         </div>
 
-        {/* Hidden file input */}
         <input
           ref={fileInputRef}
           type="file"
@@ -292,27 +327,28 @@ export default function BackupPage() {
           className="sr-only"
           onChange={e => {
             const f = e.target.files?.[0];
-            if (f) handleRestore(f);
+            if (f) handleSelectRestoreFile(f);
             e.target.value = '';
           }}
-          disabled={restoring}
+          disabled={previewing || restoring}
         />
 
         <Button
           variant="outline"
           onClick={() => fileInputRef.current?.click()}
-          disabled={restoring}
+          disabled={previewing || restoring}
           className="w-full h-11 text-base border-dashed"
           size="lg"
         >
-          {restoring ? (
+          {previewing ? (
+            <><RefreshCw className="w-4 h-4 mr-2 animate-spin" />Đang kiểm tra file sao lưu…</>
+          ) : restoring ? (
             <><RefreshCw className="w-4 h-4 mr-2 animate-spin" />Đang khôi phục…</>
           ) : (
-            <><Upload className="w-4 h-4 mr-2" />Chọn file ZIP để khôi phục</>
+            <><Upload className="w-4 h-4 mr-2" />Chọn file ZIP để kiểm tra &amp; khôi phục</>
           )}
         </Button>
 
-        {/* Restore result */}
         {restoreResult && (
           <div className="rounded-lg border p-4 space-y-3">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-medium">
@@ -327,15 +363,23 @@ export default function BackupPage() {
             <div className="grid grid-cols-2 gap-x-4 gap-y-1">
               {Object.entries(restoreResult.tables).map(([table, count]) => (
                 <div key={table} className="flex justify-between text-xs py-0.5">
-                  <span className="text-muted-foreground">{TABLE_NAMES[table] ?? table}</span>
+                  <span className="text-muted-foreground">{getTableLabel(table)}</span>
                   <span className="font-mono font-medium">{count}</span>
                 </div>
               ))}
             </div>
-            {restoreResult.errors && restoreResult.errors.length > 0 && (
+            {restoreResult.warnings && restoreResult.warnings.length > 0 && (
               <div className="text-xs text-amber-700 dark:text-amber-300 space-y-0.5">
                 <p className="font-medium flex items-center gap-1">
-                  <AlertTriangle className="w-3 h-3" /> Cảnh báo:
+                  <AlertTriangle className="w-3 h-3" /> Lưu ý:
+                </p>
+                {restoreResult.warnings.slice(0, 5).map((w, i) => <p key={i}>{w}</p>)}
+              </div>
+            )}
+            {restoreResult.errors && restoreResult.errors.length > 0 && (
+              <div className="text-xs text-red-700 dark:text-red-300 space-y-0.5">
+                <p className="font-medium flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" /> Lỗi khi ghi:
                 </p>
                 {restoreResult.errors.slice(0, 5).map((e, i) => <p key={i}>{e}</p>)}
               </div>
@@ -344,9 +388,7 @@ export default function BackupPage() {
         )}
       </div>
 
-      {/* ══════════════════════════════════════════════════════════════════
-          SECTION 3 — TỰ ĐỘNG SAO LƯU
-      ══════════════════════════════════════════════════════════════════ */}
+      {/* ── SECTION 3: TỰ ĐỘNG SAO LƯU ── */}
       <div className="rounded-xl border p-6 space-y-4">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center flex-shrink-0">
@@ -360,7 +402,6 @@ export default function BackupPage() {
           </div>
         </div>
 
-        {/* Interval selector */}
         <div className="space-y-2">
           <p className="text-sm font-medium">Tần suất sao lưu:</p>
           <div className="grid grid-cols-4 gap-2">
@@ -380,7 +421,6 @@ export default function BackupPage() {
           </div>
         </div>
 
-        {/* Auto-download toggle */}
         {schedule.interval !== 'off' && (
           <label className="flex items-center gap-3 cursor-pointer select-none">
             <div className="relative">
@@ -402,7 +442,6 @@ export default function BackupPage() {
           </label>
         )}
 
-        {/* Status row */}
         {schedule.interval !== 'off' && (
           <div className="rounded-lg bg-muted/50 p-3 space-y-1.5 text-sm">
             <div className="flex justify-between">
@@ -430,6 +469,79 @@ export default function BackupPage() {
           </p>
         )}
       </div>
+
+      {/* ── Dry-run Restore Preview Dialog ── */}
+      <Dialog open={!!preview} onOpenChange={(open) => { if (!open) closePreview(); }}>
+        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {preview?.ok ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 text-destructive" />
+              )}
+              Xem trước khôi phục dữ liệu
+            </DialogTitle>
+            <DialogDescription>
+              File: <span className="font-medium text-foreground">{pendingFile?.name}</span>
+              {preview?.version ? ` • Manifest v${preview.version}` : ''}
+              {preview?.exported_at ? ` • Xuất lúc ${formatDate(preview.exported_at)}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          {preview && (
+            <div className="space-y-4 py-2">
+              <div className="rounded-lg border p-3 space-y-2">
+                <div className="flex justify-between text-sm font-medium">
+                  <span>Tổng số bản ghi</span>
+                  <span className="font-mono">{preview.total_rows}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1 border-t">
+                  {Object.entries(preview.tables).map(([table, count]) => (
+                    <div key={table} className="flex justify-between text-xs py-0.5">
+                      <span className="text-muted-foreground">{getTableLabel(table)}</span>
+                      <span className="font-mono font-medium">{count}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {preview.warnings.length > 0 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                  <p className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5" /> Lưu ý
+                  </p>
+                  {preview.warnings.map((w, i) => <p key={i}>• {w}</p>)}
+                </div>
+              )}
+
+              {preview.errors.length > 0 && (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive space-y-1">
+                  <p className="font-semibold">Lỗi nghiêm trọng — không thể khôi phục:</p>
+                  {preview.errors.map((e, i) => <p key={i}>• {e}</p>)}
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={closePreview} disabled={restoring}>
+              Hủy
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleConfirmRestore}
+              disabled={!preview?.ok || restoring}
+            >
+              {restoring ? (
+                <><RefreshCw className="w-4 h-4 mr-2 animate-spin" />Đang khôi phục…</>
+              ) : (
+                'Xác nhận khôi phục'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

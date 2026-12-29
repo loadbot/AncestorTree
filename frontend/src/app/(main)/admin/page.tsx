@@ -22,6 +22,7 @@ import {
   Shield,
   Activity,
   TrendingUp,
+  History,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -149,6 +150,12 @@ export default function AdminPage() {
               <Link href="/people">
                 <Activity className="h-5 w-5 mb-2" />
                 <span>Danh sách</span>
+              </Link>
+            </Button>
+            <Button asChild variant="outline" className="h-auto py-4 flex-col col-span-2">
+              <Link href="/admin/audit">
+                <History className="h-5 w-5 mb-2" />
+                <span>Nhật ký hoạt động</span>
               </Link>
             </Button>
           </CardContent>

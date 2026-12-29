@@ -13,11 +13,13 @@ import type { NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { getSupabasePublicUrl, makeDockerAwareFetch } from '@/lib/supabase-fetch';
 import { safeNextPath } from '@/lib/auth-redirect';
+import { enforceRateLimit } from '@/lib/server-rate-limit';
 
 // ─── Rate Limiting ────────────────────────────────────────────────────────────
 
 interface RateEntry { count: number; windowStart: number; }
 
+const MAX_RATE_LIMIT_ENTRIES = 5_000;
 const _rateLimitStore = new Map<string, RateEntry>();
 
 const RATE_LIMITS: Record<string, { max: number; windowMs: number }> = {
@@ -36,15 +38,32 @@ function _getClientIp(req: NextRequest): string {
   );
 }
 
+function _pruneRateLimitStore(now: number): void {
+  if (_rateLimitStore.size < MAX_RATE_LIMIT_ENTRIES) return;
+  for (const [k, entry] of _rateLimitStore.entries()) {
+    const pathname = k.slice(k.indexOf(':') + 1);
+    const cfg = RATE_LIMITS[pathname];
+    if (!cfg || now - entry.windowStart > cfg.windowMs) {
+      _rateLimitStore.delete(k);
+    }
+  }
+  while (_rateLimitStore.size >= MAX_RATE_LIMIT_ENTRIES) {
+    const oldestKey = _rateLimitStore.keys().next().value;
+    if (!oldestKey) break;
+    _rateLimitStore.delete(oldestKey);
+  }
+}
+
 function _checkRateLimit(ip: string, pathname: string): { allowed: boolean; retryAfterSec: number } {
   const cfg = RATE_LIMITS[pathname];
   if (!cfg) return { allowed: true, retryAfterSec: 0 };
 
-  const key = `${ip}:${pathname}`;
   const now = Date.now();
+  const key = `${ip}:${pathname}`;
   const entry = _rateLimitStore.get(key);
 
   if (!entry || now - entry.windowStart > cfg.windowMs) {
+    _pruneRateLimitStore(now);
     _rateLimitStore.set(key, { count: 1, windowStart: now });
     return { allowed: true, retryAfterSec: 0 };
   }
@@ -56,6 +75,32 @@ function _checkRateLimit(ip: string, pathname: string): { allowed: boolean; retr
 
   entry.count++;
   return { allowed: true, retryAfterSec: 0 };
+}
+
+async function _checkSharedPostRateLimit(request: NextRequest, pathname: string): Promise<NextResponse | null> {
+  if (request.method !== 'POST' || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return null;
+  }
+  const cfg = RATE_LIMITS[pathname];
+  if (!cfg) return null;
+
+  try {
+    const res = await Promise.race([
+      enforceRateLimit(request, {
+        scope: `auth:${pathname}`,
+        max: cfg.max,
+        seconds: Math.max(1, Math.ceil(cfg.windowMs / 1000)),
+      }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    // Only reject on explicit 429; fail open to in-memory limiter if DB is slow/unavailable
+    if (res && res.status === 429) {
+      return res;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // Public paths: accessible without authentication (auth pages + landing + public APIs)
@@ -117,6 +162,12 @@ export async function proxy(request: NextRequest) {
 
   // Rate limiting — secondary layer for auth page enumeration protection.
   if (pathname in RATE_LIMITS) {
+    const sharedLimitResponse = await _checkSharedPostRateLimit(request, pathname);
+    if (sharedLimitResponse) {
+      mwLog('WARN', 'shared_rate_limit_exceeded', { pathname });
+      return sharedLimitResponse;
+    }
+
     const ip = _getClientIp(request);
     const { allowed, retryAfterSec } = _checkRateLimit(ip, pathname);
     if (!allowed) {
@@ -335,6 +386,6 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|_vercel/insights(?:/|$)|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|_vercel/insights(?:/|$)|favicon.ico|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

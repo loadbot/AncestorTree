@@ -10,6 +10,7 @@
  */
 
 import { supabase } from './supabase';
+import { fetchAllRows } from './supabase-pagination';
 import type {
   CauDuongPool,
   CauDuongAssignment,
@@ -208,20 +209,22 @@ export async function getEligibleMembersInDFSOrder(
   const pool = await getCauDuongPool(poolId);
   if (!pool) throw new Error('Không tìm thấy nhóm Cầu đương');
 
-  // 2. Lấy tất cả dữ liệu cần thiết song song
-  const [peopleRes, familiesRes, childrenRes] = await Promise.all([
-    supabase.from('people').select('*'),
-    supabase.from('families').select('id, father_id, sort_order'),
-    supabase.from('children').select('family_id, person_id, sort_order'),
+  // 2. Lấy tất cả dữ liệu cần thiết song song (có phân trang, tránh giới hạn 1.000 dòng)
+  const [allPeople, allFamilies, allChildren] = await Promise.all([
+    fetchAllRows<Person>(supabase, 'people', '*', { orderBy: 'id' }),
+    fetchAllRows<{ id: string; father_id: string | null; sort_order: number }>(
+      supabase,
+      'families',
+      'id, father_id, sort_order',
+      { orderBy: 'id' }
+    ),
+    fetchAllRows<{ family_id: string; person_id: string; sort_order: number }>(
+      supabase,
+      'children',
+      'family_id, person_id, sort_order',
+      { orderBy: 'id' }
+    ),
   ]);
-
-  if (peopleRes.error) throw peopleRes.error;
-  if (familiesRes.error) throw familiesRes.error;
-  if (childrenRes.error) throw childrenRes.error;
-
-  const allPeople = peopleRes.data as Person[];
-  const allFamilies = familiesRes.data || [];
-  const allChildren = childrenRes.data || [];
 
   // 3. Build lookup maps
   const peopleById = new Map<string, Person>(allPeople.map(p => [p.id, p]));
